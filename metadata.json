@@ -1,0 +1,6 @@
+{
+  "name": "Lector",
+  "description": "Akademisk PDF- och dokumentläsare med offline-caching, gul textmarkering, ord-för-ord uppläsning (TTS), OCR-skanning, avancerad fuzzy-sökning, flashcards, glosor och AI-tutor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

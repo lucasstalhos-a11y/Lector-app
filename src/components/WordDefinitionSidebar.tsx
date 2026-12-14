@@ -1,0 +1,690 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Play, X } from 'lucide-react';
+import type { ReaderTheme } from '../types/study';
+import {
+  detectWordLanguage,
+  guessLemmaAndPos,
+  getVerifiedInstantExplanation,
+  buildInstantRichWordExplanation,
+  RichWordExplanation,
+  SupportedWordLang,
+} from '../services/wordLexicon';
+import { resolveApiUrl } from '../services/apiClient';
+import { useEnvironment } from '../hooks/useEnvironment';
+
+export interface WordDefinitionTarget {
+  word: string;
+  paragraphId: string;
+  pageNumber: number;
+  wordIdx: number;
+  sentenceContext: string;
+}
+
+interface WordDefinitionSidebarProps {
+  target: WordDefinitionTarget | null;
+  documentTitle: string;
+  docLang?: string;
+  readerTheme?: ReaderTheme;
+  dockInline?: boolean;
+  onClose: () => void;
+  onPlayFromWord: (paragraphId: string, wordIdx: number) => void;
+}
+
+// Lokal klient-cache i minnet + localStorage med LRU-gräns (max 300 ord) för 0 ms svarstid helt lokalt
+const LOCAL_WORD_CACHE_STORAGE_KEY = 'studielasare_local_word_cache_v1';
+const MAX_CLIENT_WORD_CACHE = 300;
+const clientWordCache = new Map<string, RichWordExplanation>();
+const inFlightRequests = new Map<string, Promise<RichWordExplanation | null>>();
+let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+
+function loadPersistedWordCache(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WORD_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return;
+    for (const entry of parsed.slice(-MAX_CLIENT_WORD_CACHE)) {
+      if (
+        Array.isArray(entry) &&
+        typeof entry[0] === 'string' &&
+        entry[1] &&
+        typeof entry[1] === 'object' &&
+        typeof (entry[1] as RichWordExplanation).meaning === 'string'
+      ) {
+        clientWordCache.set(entry[0], entry[1] as RichWordExplanation);
+      }
+    }
+  } catch {
+    // Ignore storage quota or malformed JSON errors
+  }
+}
+
+function persistWordCache(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const entries = Array.from(clientWordCache.entries()).slice(
+      -MAX_CLIENT_WORD_CACHE
+    );
+    window.localStorage.setItem(
+      LOCAL_WORD_CACHE_STORAGE_KEY,
+      JSON.stringify(entries)
+    );
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+loadPersistedWordCache();
+
+function setClientWordCache(key: string, value: RichWordExplanation): void {
+  if (clientWordCache.has(key)) {
+    clientWordCache.delete(key);
+  } else if (clientWordCache.size >= MAX_CLIENT_WORD_CACHE) {
+    const oldestKey = clientWordCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      clientWordCache.delete(oldestKey);
+    }
+  }
+  clientWordCache.set(key, value);
+  persistWordCache();
+}
+
+function getCacheKey(
+  cleanWord: string,
+  lang: SupportedWordLang,
+  sentenceContext: string = ''
+): string {
+  const ctx = sentenceContext
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 70);
+  return `${lang}::${cleanWord.toLowerCase()}::${ctx}`;
+}
+
+export function cleanWordToken(rawWord: string): string {
+  return String(rawWord || '')
+    .replace(
+      /^[\u201C\u201D\u2018\u2019"'«»¿¡(\[{—–]+|[.,!?;:\u201C\u201D\u2018\u2019"'«»)\]}—–]+$/g,
+      ''
+    )
+    .trim();
+}
+
+/**
+ * Hämtar Google-verifierad definition från API:et med kontextuell caching och deduplicering.
+ */
+async function fetchVerifiedWordExplanation(
+  cleanWord: string,
+  sentenceContext: string,
+  documentTitle: string,
+  lang: SupportedWordLang,
+  signal?: AbortSignal,
+  isPrefetch: boolean = false,
+  docLangHint?: SupportedWordLang
+): Promise<RichWordExplanation | null> {
+  if (!cleanWord) return null;
+
+  const key = getCacheKey(cleanWord, lang, sentenceContext);
+  const cached = clientWordCache.get(key);
+  if (cached) return cached;
+
+  // Om ett identiskt anrop redan pågår (t.ex. startat via hover-prefetch), återanvänd det!
+  const existingPromise = inFlightRequests.get(key);
+  if (existingPromise && !signal) {
+    return existingPromise;
+  }
+
+  const requestPromise = (async (): Promise<RichWordExplanation | null> => {
+    try {
+      const res = await fetch(resolveApiUrl('/api/word-explain'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          word: cleanWord,
+          sentenceContext,
+          documentTitle,
+          preferredLanguage: lang,
+          docLang: docLangHint,
+          isPrefetch,
+        }),
+        signal,
+      });
+
+      if (!res.ok) return null;
+      const data = (await res.json()) as RichWordExplanation;
+      if (data && data.meaning) {
+        const isGenericBoilerplate =
+          data.meaning.includes('(base form:') ||
+          data.meaning.includes('(grundform:') ||
+          data.meaning.includes('(forma base:') ||
+          data.meaning.includes('(lema:') ||
+          data.meaning.startsWith('English ') ||
+          data.meaning.startsWith('Svenskt ') ||
+          data.meaning.startsWith('Termine italiano') ||
+          data.meaning.startsWith('Término español');
+        if (!isPrefetch || !isGenericBoilerplate) {
+          const finalLang = data.language || lang;
+          const finalKey = getCacheKey(cleanWord, finalLang, sentenceContext);
+          setClientWordCache(finalKey, data);
+          setClientWordCache(key, data);
+        }
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightRequests.delete(key);
+    }
+  })();
+
+  if (!signal) {
+    inFlightRequests.set(key, requestPromise);
+  }
+
+  return requestPromise;
+}
+
+/**
+ * Förladdar (prefetch) ordförklaring i bakgrunden när användaren hovrar över ett ord i pausat läge
+ * så att klicket blir omedelbart (0 ms) utan väntetid!
+ */
+export function prefetchWordDefinition(
+  rawWord: string,
+  sentenceContext: string,
+  documentTitle: string,
+  docLangHint?: SupportedWordLang
+): void {
+  const cleanWord = cleanWordToken(rawWord);
+  if (!cleanWord || cleanWord.length < 2) return;
+  const detectedLang = detectWordLanguage(
+    cleanWord,
+    sentenceContext,
+    undefined,
+    docLangHint
+  );
+  if (getVerifiedInstantExplanation(cleanWord, sentenceContext, detectedLang)) {
+    return;
+  }
+  const key = getCacheKey(cleanWord, detectedLang, sentenceContext);
+  if (clientWordCache.has(key) || inFlightRequests.has(key)) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  void fetchVerifiedWordExplanation(
+    cleanWord,
+    sentenceContext,
+    documentTitle,
+    detectedLang,
+    undefined,
+    true,
+    docLangHint
+  );
+}
+
+/**
+ * Debounced hover-prefetch (standard 280 ms) som förhindrar hundratals nätverksanrop
+ * när muspekaren rör sig snabbt över en sida.
+ */
+export function schedulePrefetchWordDefinition(
+  rawWord: string,
+  sentenceContext: string,
+  documentTitle: string,
+  delayMs: number = 280,
+  docLangHint?: SupportedWordLang
+): void {
+  if (hoverPrefetchTimer !== null) {
+    clearTimeout(hoverPrefetchTimer);
+  }
+  hoverPrefetchTimer = setTimeout(() => {
+    hoverPrefetchTimer = null;
+    prefetchWordDefinition(rawWord, sentenceContext, documentTitle, docLangHint);
+  }, delayMs);
+}
+
+export function cancelPrefetchWordDefinition(): void {
+  if (hoverPrefetchTimer !== null) {
+    clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = null;
+  }
+}
+
+export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
+  target,
+  documentTitle,
+  docLang,
+  readerTheme = 'light',
+  dockInline,
+  onClose,
+  onPlayFromWord,
+}) => {
+  const env = useEnvironment();
+  const shouldDockInline = dockInline ?? env.layout.canDockWordSidebarInline;
+  const docLangPrefix = docLang ? docLang.slice(0, 2).toLowerCase() : undefined;
+  const docLangHint: SupportedWordLang | undefined =
+    docLangPrefix === 'sv' ||
+    docLangPrefix === 'en' ||
+    docLangPrefix === 'it' ||
+    docLangPrefix === 'es'
+      ? (docLangPrefix as SupportedWordLang)
+      : undefined;
+
+  const [explanation, setExplanation] = useState<RichWordExplanation | null>(
+    null
+  );
+  const [activeLang, setActiveLang] = useState<SupportedWordLang>(
+    docLangHint || 'en'
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const loadExplanation = async (
+    currentTarget: WordDefinitionTarget,
+    forcedLang?: SupportedWordLang
+  ) => {
+    const cleanWord = cleanWordToken(currentTarget.word) || currentTarget.word;
+    const detected = detectWordLanguage(
+      cleanWord,
+      currentTarget.sentenceContext,
+      forcedLang,
+      docLangHint
+    );
+    setActiveLang(detected);
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+
+    // Avoid sending punctuation/symbol-only tokens to /api/ai/word-explain (which returns 400)
+    if (!/[a-zA-Z0-9\u00C0-\u024F]/.test(cleanWord)) {
+      const fallback = buildInstantRichWordExplanation(
+        cleanWord,
+        currentTarget.sentenceContext,
+        detected
+      );
+      setExplanation(fallback);
+      setActiveLang(fallback.language);
+      setIsLoading(false);
+      return;
+    }
+
+    // 1. Kontrollera lokalt kurerat lexikon först (0 ms, 0 nätverksanrop!)
+    const instantVerified = getVerifiedInstantExplanation(
+      cleanWord,
+      currentTarget.sentenceContext,
+      detected
+    );
+    if (instantVerified) {
+      setExplanation(instantVerified);
+      setActiveLang(instantVerified.language);
+      setIsLoading(false);
+      return;
+    }
+
+    const cacheKey = getCacheKey(
+      cleanWord,
+      detected,
+      currentTarget.sentenceContext
+    );
+
+    const cached = clientWordCache.get(cacheKey);
+
+    if (cached) {
+      setExplanation(cached);
+      setIsLoading(false);
+      return;
+    }
+
+    // 2. Offline-skydd: använd lokal morfologisk analys direkt utan nätverksanrop
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineFallback = buildInstantRichWordExplanation(
+        cleanWord,
+        currentTarget.sentenceContext,
+        detected
+      );
+      setExplanation(offlineFallback);
+      setActiveLang(offlineFallback.language);
+      setIsLoading(false);
+      return;
+    }
+
+    // 3. Om ordet inte finns lokalt: visa ren laddningsstruktur under gratis ordboksuppslagning
+    setExplanation(null);
+    setIsLoading(true);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const fetched = await fetchVerifiedWordExplanation(
+      cleanWord,
+      currentTarget.sentenceContext,
+      documentTitle,
+      detected,
+      controller.signal,
+      false,
+      docLangHint
+    );
+
+    if (controller.signal.aborted) return;
+
+    if (fetched) {
+      setExplanation(fetched);
+      setActiveLang(fetched.language || detected);
+    } else {
+      // Fallback till morfologisk/kontextuell basanalys vid offline/nätverksfel så sidopanelen aldrig fastnar i evig skeleton-laddning
+      const fallback = buildInstantRichWordExplanation(
+        cleanWord,
+        currentTarget.sentenceContext,
+        detected
+      );
+      setExplanation(fallback);
+      setActiveLang(fallback.language);
+    }
+    setIsLoading(false);
+  };
+
+  useEffect(() => {
+    if (!target) {
+      setExplanation(null);
+      setIsLoading(false);
+      return;
+    }
+    void loadExplanation(target);
+
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [target?.paragraphId, target?.wordIdx, target?.word]);
+
+  // Stäng på Escape-tangenten (capture phase so Esc closes sidebar before exiting immersive mode)
+  useEffect(() => {
+    if (!target) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [target, onClose]);
+
+  if (!target) return null;
+
+  const cleanWord = cleanWordToken(target.word) || target.word;
+  const displayLang = explanation?.language || activeLang;
+  const { lemma: fallbackLemma, partOfSpeech: fallbackPos } = guessLemmaAndPos(
+    cleanWord,
+    displayLang
+  );
+
+  const displayLemma = explanation?.lemma || fallbackLemma;
+  const displayPos = explanation?.partOfSpeech || fallbackPos;
+
+  const uiCopy: Record<
+    SupportedWordLang,
+    {
+      asideAria: string;
+      baseLabel: string;
+      transPrefix: string;
+      switchAria: string;
+      closeLabel: string;
+      closeTitle: string;
+      fetching: string;
+      similar: string;
+      playFrom: string;
+    }
+  > = {
+    en: {
+      asideAria: 'WordDefinitionSidebar: AI Definition & Contextual Examples',
+      baseLabel: 'base: ',
+      transPrefix: 'tr: ',
+      switchAria: 'Switch explanation language (SV / EN / IT / ES)',
+      closeLabel: 'Close sidebar',
+      closeTitle: 'Close sidebar (Esc)',
+      fetching: `Fetching definition for "${cleanWord}"`,
+      similar: 'Similar:',
+      playFrom: `Play audio from "${cleanWord}"`,
+    },
+    sv: {
+      asideAria: 'WordDefinitionSidebar: AI-definition & kontextuella exempel',
+      baseLabel: 'grundform: ',
+      transPrefix: 'en: ',
+      switchAria: 'Växla förklaringsspråk (SV / EN / IT / ES)',
+      closeLabel: 'Stäng sidopanel',
+      closeTitle: 'Stäng sidopanel (Esc)',
+      fetching: `Hämtar definition för "${cleanWord}"`,
+      similar: 'Synonymer:',
+      playFrom: `Spela upp ljud från "${cleanWord}"`,
+    },
+    it: {
+      asideAria: 'WordDefinitionSidebar: Definizione AI ed esempi contestuali',
+      baseLabel: 'forma base: ',
+      transPrefix: 'en: ',
+      switchAria: 'Cambia lingua spiegazione (SV / EN / IT / ES)',
+      closeLabel: 'Chiudi pannello',
+      closeTitle: 'Chiudi pannello (Esc)',
+      fetching: `Caricamento definizione per "${cleanWord}"`,
+      similar: 'Sinonimi:',
+      playFrom: `Riproduci audio da "${cleanWord}"`,
+    },
+    es: {
+      asideAria: 'WordDefinitionSidebar: Definición IA y ejemplos contextuales',
+      baseLabel: 'lema: ',
+      transPrefix: 'en: ',
+      switchAria: 'Cambiar idioma de explicación (SV / EN / IT / ES)',
+      closeLabel: 'Cerrar panel',
+      closeTitle: 'Cerrar panel (Esc)',
+      fetching: `Buscando definición para "${cleanWord}"`,
+      similar: 'Sinónimos:',
+      playFrom: `Reproducir audio desde "${cleanWord}"`,
+    },
+  };
+
+  const labels = uiCopy[displayLang];
+
+  const langOptions: { code: SupportedWordLang; label: string; aria: string }[] = [
+    { code: 'sv', label: 'SV', aria: 'Visa ordförklaring på svenska' },
+    { code: 'en', label: 'EN', aria: 'Show word explanation in English' },
+    { code: 'it', label: 'IT', aria: 'Mostra spiegazione in italiano' },
+    { code: 'es', label: 'ES', aria: 'Mostrar explicación en español' },
+  ];
+
+  const isCompactLandscape = env.layout.isCompactLandscape;
+  const bottomClearancePx = env.layout.footerHeightPx + (isCompactLandscape ? 14 : 24);
+  const topClearancePx = env.layout.headerHeightPx + (isCompactLandscape ? 14 : 22);
+
+  const asidePositionClass = shouldDockInline
+    ? 'static z-auto w-[370px] 2xl:w-[410px] shrink-0 sticky self-start rounded-xl shadow-lg'
+    : isCompactLandscape
+      ? 'fixed z-40 w-[330px] max-w-[54vw] rounded-2xl shadow-2xl'
+      : env.isPhone
+        ? 'fixed inset-x-3 z-40 rounded-2xl shadow-2xl'
+        : 'fixed right-4 z-40 w-[400px] max-w-[calc(100vw-2rem)] rounded-2xl shadow-2xl';
+
+  const asideInlineStyle: React.CSSProperties = shouldDockInline
+    ? {
+        top: `calc(env(safe-area-inset-top, 0px) + ${topClearancePx}px)`,
+        maxHeight: `calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - ${topClearancePx + bottomClearancePx}px)`,
+      }
+    : isCompactLandscape
+      ? {
+          top: `calc(env(safe-area-inset-top, 0px) + ${topClearancePx}px)`,
+          right: 'calc(env(safe-area-inset-right, 0px) + 0.75rem)',
+          maxHeight: `calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - ${topClearancePx + bottomClearancePx}px)`,
+        }
+      : {
+          bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomClearancePx}px)`,
+          maxHeight: `calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - ${topClearancePx + bottomClearancePx}px)`,
+        };
+
+  const sidebarThemeClass =
+    readerTheme === 'sepia'
+      ? 'bg-[#FDF9F0] text-[#3A2E21] border-[#E4D5B7]'
+      : 'bg-white dark:bg-black text-black dark:text-white border-neutral-200 dark:border-neutral-800';
+
+  return (
+    <aside
+      aria-label={labels.asideAria}
+      style={asideInlineStyle}
+      className={`${asidePositionClass} ${sidebarThemeClass} flex flex-col border overflow-hidden font-sans transition-all animate-in fade-in duration-150`}
+    >
+      {/* Clean, understated word header */}
+      <div
+        className={`${
+          isCompactLandscape ? 'px-3.5 pt-2.5 pb-2' : 'px-5 pt-4 pb-3.5'
+        } border-b ${
+          readerTheme === 'sepia'
+            ? 'border-[#E8DBC0]'
+            : 'border-neutral-100 dark:border-neutral-800/80'
+        } shrink-0`}
+      >
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0">
+            <h3
+              className={`font-display ${
+                isCompactLandscape ? 'text-base' : 'text-xl'
+              } font-bold tracking-tight text-black dark:text-white leading-tight break-words`}
+            >
+              {cleanWord}
+            </h3>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span>{displayPos}</span>
+              {displayLemma.toLowerCase() !== cleanWord.toLowerCase() && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {labels.baseLabel}
+                    <span className="text-neutral-700 dark:text-neutral-300 font-medium">
+                      {displayLemma}
+                    </span>
+                  </span>
+                </>
+              )}
+              {explanation?.translationEquivalent && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-sky-700 dark:text-sky-400 font-medium">
+                    {labels.transPrefix}
+                    {explanation.translationEquivalent}
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <div
+              role="group"
+              aria-label={labels.switchAria}
+              title={labels.switchAria}
+              className="inline-flex items-center rounded-lg bg-neutral-100 dark:bg-neutral-900 p-0.5 text-[10px] font-semibold"
+            >
+              {langOptions.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  aria-pressed={displayLang === opt.code}
+                  aria-label={opt.aria}
+                  onClick={() => void loadExplanation(target, opt.code)}
+                  className={`${
+                    env.layout.isTouchFriendly ? 'px-2 py-1' : 'px-1.5 py-0.5'
+                  } rounded-md cursor-pointer transition-colors ${
+                    displayLang === opt.code
+                      ? 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
+                      : 'text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={labels.closeLabel}
+              title={labels.closeTitle}
+              className={`${
+                env.layout.isTouchFriendly ? 'p-2' : 'p-1'
+              } rounded-lg text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 cursor-pointer transition-colors`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Definition-first body */}
+      <div
+        className={`${
+          isCompactLandscape ? 'px-3.5 py-3 space-y-3' : 'px-5 py-4 space-y-5'
+        } flex-1 min-h-0 overflow-y-auto`}
+      >
+        {isLoading || !explanation ? (
+          <div className="space-y-4 py-1" aria-busy="true" aria-live="polite">
+            <span className="sr-only">{labels.fetching}</span>
+            <div className="space-y-2 animate-pulse">
+              <div className="h-3.5 w-full bg-neutral-200/70 dark:bg-neutral-800 rounded" />
+              <div className="h-3.5 w-11/12 bg-neutral-200/70 dark:bg-neutral-800 rounded" />
+              <div className="h-3.5 w-2/3 bg-neutral-200/70 dark:bg-neutral-800 rounded" />
+            </div>
+            <div className="h-3 w-1/2 bg-neutral-200/50 dark:bg-neutral-800/70 rounded animate-pulse" />
+            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80">
+              <div className="h-8 w-full bg-neutral-100 dark:bg-neutral-900 rounded-xl animate-pulse" />
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Primary Definition */}
+            <div className="space-y-3">
+              <p className="text-[17px] leading-[1.55] font-medium tracking-[-0.01em] text-black dark:text-white">
+                {explanation.meaning}
+              </p>
+
+              {explanation.synonyms.length > 0 && (
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  <span className="font-medium text-neutral-700 dark:text-neutral-300 mr-1.5">
+                    {labels.similar}
+                  </span>
+                  {explanation.synonyms.join(' · ')}
+                </p>
+              )}
+
+              {explanation.sourceUrl && (
+                <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                  <a
+                    href={explanation.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-sky-600 dark:hover:text-sky-400 underline underline-offset-2 transition-colors"
+                  >
+                    {explanation.sourceName
+                      ? `Google · ${explanation.sourceName}`
+                      : 'Verified via Google'}
+                  </a>
+                </p>
+              )}
+            </div>
+
+            {/* Spela upp härifrån-knapp */}
+            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80">
+              <button
+                type="button"
+                onClick={() =>
+                  onPlayFromWord(target.paragraphId, target.wordIdx)
+                }
+                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100 text-xs font-medium cursor-pointer transition-colors"
+              >
+                <Play className="w-3.5 h-3.5 fill-current text-sky-600 dark:text-sky-400 shrink-0" />
+                <span className="truncate">{labels.playFrom}</span>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Lector — Academic PDF Reader</title>
+    <meta name="description" content="100% local, free academic PDF and document reader with word-by-word text-to-speech, smart citation skipping, yellow underlining, instant local word definitions, and offline caching." />
+    <meta name="theme-color" content="#0284c7" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Lector" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta property="og:title" content="Lector — Academic PDF Reader" />
+    <meta property="og:description" content="100% local, free academic PDF and document reader with word-by-word text-to-speech, smart citation skipping, yellow underlining, instant local word definitions, and offline caching." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      // Prevent Vite HMR WebSocket failures in iframe environments where HMR WebSockets are disabled
+      (function () {
+        var OrigWebSocket = window.WebSocket;
+        if (typeof OrigWebSocket === 'function') {
+          var createNoopViteSocket = function (url, protocol) {
+            var listeners = {};
+            var sock = {
+              CONNECTING: 0,
+              OPEN: 1,
+              CLOSING: 2,
+              CLOSED: 3,
+              url: String(url || ''),
+              protocol: typeof protocol === 'string' ? protocol : 'vite-hmr',
+              readyState: 1,
+              bufferedAmount: 0,
+              extensions: '',
+              binaryType: 'blob',
+              onopen: null,
+              onmessage: null,
+              onerror: null,
+              onclose: null,
+              addEventListener: function (type, cb) {
+                if (!cb) return;
+                if (!listeners[type]) listeners[type] = [];
+                listeners[type].push(cb);
+              },
+              removeEventListener: function (type, cb) {
+                if (!listeners[type]) return;
+                listeners[type] = listeners[type].filter(function (fn) {
+                  return fn !== cb;
+                });
+              },
+              dispatchEvent: function (evt) {
+                var list = (evt && listeners[evt.type]) || [];
+                for (var i = 0; i < list.length; i++) {
+                  try {
+                    list[i].call(sock, evt);
+                  } catch (_err) {}
+                }
+                return true;
+              },
+              send: function () {},
+              close: function () {
+                sock.readyState = 3;
+              },
+            };
+            setTimeout(function () {
+              var msgEvt = {
+                type: 'message',
+                data: JSON.stringify({ type: 'connected' }),
+              };
+              if (typeof sock.onmessage === 'function') {
+                try {
+                  sock.onmessage(msgEvt);
+                } catch (_err) {}
+              }
+              sock.dispatchEvent(msgEvt);
+            }, 0);
+            return sock;
+          };
+
+          var PatchedWebSocket = function (url, protocols) {
+            var isViteHmr =
+              protocols === 'vite-hmr' ||
+              (Array.isArray(protocols) && protocols.indexOf('vite-hmr') !== -1) ||
+              (typeof url === 'string' && url.indexOf('token=') !== -1 && !protocols);
+            if (isViteHmr) {
+              return createNoopViteSocket(url, 'vite-hmr');
+            }
+            if (arguments.length === 1) {
+              return new OrigWebSocket(url);
+            }
+            return new OrigWebSocket(url, protocols);
+          };
+
+          PatchedWebSocket.prototype = OrigWebSocket.prototype;
+          PatchedWebSocket.CONNECTING = 0;
+          PatchedWebSocket.OPEN = 1;
+          PatchedWebSocket.CLOSING = 2;
+          PatchedWebSocket.CLOSED = 3;
+          window.WebSocket = PatchedWebSocket;
+        }
+
+        var isViteWs = function (str) {
+          if (!str) return false;
+          var s = String(str).toLowerCase();
+          return (
+            s.indexOf('failed to connect to websocket') !== -1 ||
+            s.indexOf('websocket closed without opened') !== -1 ||
+            s.indexOf('@vite/client') !== -1
+          );
+        };
+
+        var origError = console.error;
+        console.error = function () {
+          var args = Array.prototype.slice.call(arguments);
+          var joined = args
+            .map(function (a) {
+              return String((a && (a.message || a.stack || a)) || '');
+            })
+            .join(' ');
+          if (isViteWs(joined)) return;
+          origError.apply(console, arguments);
+        };
+
+        var origWarn = console.warn;
+        console.warn = function () {
+          var args = Array.prototype.slice.call(arguments);
+          var joined = args
+            .map(function (a) {
+              return String((a && (a.message || a.stack || a)) || '');
+            })
+            .join(' ');
+          if (isViteWs(joined)) return;
+          origWarn.apply(console, arguments);
+        };
+
+        window.addEventListener(
+          'unhandledrejection',
+          function (e) {
+            var reason = e.reason;
+            var msg = String(
+              (reason &&
+                (reason.message || reason.description || reason.stack || reason)) ||
+                ''
+            );
+            if (isViteWs(msg)) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400..600&display=swap" rel="stylesheet">
+  </head>
+  <body class="bg-white text-black dark:bg-black dark:text-white antialiased selection:bg-amber-200 selection:text-black">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
