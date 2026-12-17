@@ -65,6 +65,7 @@ app.use((req, res, next) => {
   const isLocalOrigin =
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
     origin === 'capacitor://localhost' ||
+    origin.endsWith('.onrender.com') ||
     origin.endsWith('.run.app') ||
     origin.endsWith('.google.com');
   if (allowedOriginEnv && origin === allowedOriginEnv) {
@@ -112,6 +113,7 @@ app.use('/api/word-explain', apiRateLimiter);
 app.use('/synthesize', apiRateLimiter);
 
 app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
     mode: 'local-free',

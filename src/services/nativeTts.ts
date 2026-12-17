@@ -50,6 +50,8 @@ export interface NativeSpeechChunk {
 
 let testPluginOverride: NativeTtsPlugin | null = null;
 let testNativePlatformOverride: boolean | null = null;
+let testRemoteServerOverride: boolean | null = null;
+let testOfflineOverride: boolean | null = null;
 let cachedPluginPromise: Promise<NativeTtsPlugin | null> | null = null;
 let cachedVoices: NativeVoiceInfo[] | null = null;
 
@@ -65,6 +67,18 @@ export function setNativePlatformOverrideForTest(
   cachedVoices = null;
 }
 
+export function setRemoteServerOverrideForTest(
+  hasRemoteServer: boolean | null
+): void {
+  testRemoteServerOverride = hasRemoteServer;
+}
+
+export function setDeviceOfflineOverrideForTest(
+  isOffline: boolean | null
+): void {
+  testOfflineOverride = isOffline;
+}
+
 export function isCapacitorNativePlatform(): boolean {
   if (testNativePlatformOverride !== null) {
     return testNativePlatformOverride;
@@ -76,11 +90,42 @@ export function isCapacitorNativePlatform(): boolean {
   }
 }
 
+export function isDeviceOffline(): boolean {
+  if (testOfflineOverride !== null) {
+    return testOfflineOverride;
+  }
+  try {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+  } catch {
+    return false;
+  }
+}
+
+function hasConfiguredRemoteServer(override?: boolean): boolean {
+  if (override !== undefined) return override;
+  if (testRemoteServerOverride !== null) return testRemoteServerOverride;
+  return hasExplicitApiServerUrl();
+}
+
 /**
- * Uses the on-device Capacitor TextToSpeech plugin when running inside the
- * installed Android/iOS APK and no external TTS server URL is configured.
+ * Returns true when running inside the installed Android/iOS APK WITH an
+ * explicit remote voice server URL configured (`VITE_API_BASE_URL` or custom URL).
+ */
+export function isNativeWithRemoteVoiceServer(options?: {
+  isNative?: boolean;
+  hasServerUrl?: boolean;
+}): boolean {
+  const isNative = options?.isNative ?? isCapacitorNativePlatform();
+  if (!isNative) return false;
+  return hasConfiguredRemoteServer(options?.hasServerUrl);
+}
+
+/**
+ * Uses the on-device Capacitor TextToSpeech plugin exclusively when running
+ * inside the installed Android/iOS APK and no external TTS server URL is configured.
  * If `VITE_API_BASE_URL` or a custom saved server URL is configured, returns
- * `false` so the app keeps using the studio Edge neural voices via that server.
+ * `false` so the app uses studio Edge neural voices via that server (falling back
+ * temporarily to on-device voices while the server wakes up or when offline).
  */
 export function shouldUseNativeDeviceTts(options?: {
   isNative?: boolean;
@@ -88,8 +133,7 @@ export function shouldUseNativeDeviceTts(options?: {
 }): boolean {
   const isNative = options?.isNative ?? isCapacitorNativePlatform();
   if (!isNative) return false;
-  const hasServer = options?.hasServerUrl ?? hasExplicitApiServerUrl();
-  return !hasServer;
+  return !hasConfiguredRemoteServer(options?.hasServerUrl);
 }
 
 export async function loadNativeTtsPlugin(): Promise<NativeTtsPlugin | null> {

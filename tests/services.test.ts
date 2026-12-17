@@ -3478,3 +3478,188 @@ test('APK Native Capacitor TTS: routes native APK without server URL to device v
     setNativePlatformOverrideForTest(null);
   }
 });
+
+test('APK Remote Studio Voice Server: wakes up /api/health on start, falls back to tablet voice on timeout/offline, and switches back to chosen Edge voice once awake', async () => {
+  const {
+    setNativePlatformOverrideForTest,
+    setNativeTtsPluginForTest,
+    setRemoteServerOverrideForTest,
+    setDeviceOfflineOverrideForTest,
+  } = await import('../src/services/nativeTts.ts');
+  const { NeuralTTSEngine } = await import('../src/services/ttsEngine.ts');
+
+  const originalFetch = globalThis.fetch;
+  const nativeSpoken: Array<{ text: string; lang?: string }> = [];
+  const synthRequests: Array<{ text: string; voice: string }> = [];
+  let healthCalls = 0;
+  let serverAwake = false;
+  let synthShouldHang = true;
+
+  setNativePlatformOverrideForTest(true);
+  setRemoteServerOverrideForTest(true);
+  setDeviceOfflineOverrideForTest(false);
+  setNativeTtsPluginForTest({
+    getSupportedVoices: async () => ({
+      voices: [{ name: 'Swedish SE', lang: 'sv-SE', localService: true }],
+    }),
+    stop: async () => {},
+    speak: async (opts) => {
+      nativeSpoken.push({ text: opts.text, lang: opts.lang });
+    },
+  });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/api/health')) {
+      healthCalls++;
+      if (!serverAwake) {
+        return new Response('Waking up', { status: 503 });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/synthesize')) {
+      if (synthShouldHang) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true }
+          );
+        });
+      }
+      const parsed = JSON.parse(String(init?.body || '{}')) as {
+        text: string;
+        voice: string;
+      };
+      synthRequests.push({ text: parsed.text, voice: parsed.voice });
+      return new Response(
+        JSON.stringify({
+          audio_base64: 'data:audio/mp3;base64,SUQz',
+          words: [{ text: 'Andra', start: 0, end: 250 }],
+          appliedServerRate: true,
+          hasExactBoundaries: true,
+          engine: 'edge',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const engine = new NeuralTTSEngine();
+  engine.configureRemoteServerTimingsForTest({
+    synthesisTimeoutMs: 45,
+    healthProbeTimeoutMs: 120,
+    retryDelayMs: 35,
+  });
+
+  try {
+    // User selects a specific studio Edge voice (Mattias)
+    engine.setLang('sv-SE');
+    engine.setVoice('sv-SE-MattiasNeural');
+
+    // 1. App start pings GET /api/health to begin waking up Render
+    engine.wakeUpRemoteVoiceServer();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(healthCalls >= 1, 'Expected GET /api/health ping on app start');
+
+    // Reset state to 'unknown' to verify the ~8s synthesis timeout fallback path directly
+    engine.resetRemoteServerWakeupForTest();
+    const healthBeforePlay = healthCalls;
+
+    // 2. Server is still asleep (hangs past timeout): Paragraph 1 falls back to tablet voice
+    let finishedP1 = false;
+    await new Promise<void>((resolve) => {
+      void engine.speakParagraph(
+        'p-render-1',
+        'Första stycket läses medan servern vaknar.',
+        1.0,
+        'sv-SE',
+        (id) => {
+          if (id === 'p-render-1') finishedP1 = true;
+          resolve();
+        }
+      );
+    });
+    assert.equal(finishedP1, true);
+    assert.equal(nativeSpoken.length, 1);
+    assert.equal(nativeSpoken[0].lang, 'sv-SE');
+    assert.equal(engine.getRemoteServerStateForTest(), 'waking');
+    assert.ok(
+      healthCalls > healthBeforePlay,
+      'Expected background /api/health retry to start after synthesis timeout'
+    );
+
+    // 3. Server finishes waking up -> background /api/health retry marks server ready
+    serverAwake = true;
+    synthShouldHang = false;
+    await new Promise((r) => setTimeout(r, 95));
+    assert.equal(engine.getRemoteServerStateForTest(), 'ready');
+
+    // 4. Paragraph 2 automatically switches back to studio Edge server using Mattias
+    let finishedP2 = false;
+    await new Promise<void>((resolve) => {
+      void engine.speakParagraph(
+        'p-render-2',
+        'Andra stycket läses med studioröst.',
+        1.0,
+        'sv-SE',
+        (id) => {
+          if (id === 'p-render-2') finishedP2 = true;
+          resolve();
+        }
+      );
+    });
+    assert.equal(finishedP2, true);
+    assert.equal(
+      nativeSpoken.length,
+      1,
+      'Paragraph 2 must NOT fall back to tablet voice once server is awake'
+    );
+    assert.equal(synthRequests.length, 1);
+    assert.equal(
+      synthRequests[0].voice,
+      'sv-SE-MattiasNeural',
+      'Must preserve the exact studio Edge voice chosen by the user'
+    );
+
+    // 5. Offline mode immediately uses tablet voice without hitting /synthesize
+    setDeviceOfflineOverrideForTest(true);
+    let finishedOffline = false;
+    await new Promise<void>((resolve) => {
+      void engine.speakParagraph(
+        'p-render-offline',
+        'Tredje stycket läses utan internet.',
+        1.0,
+        'sv-SE',
+        (id) => {
+          if (id === 'p-render-offline') finishedOffline = true;
+          resolve();
+        }
+      );
+    });
+    assert.equal(finishedOffline, true);
+    assert.equal(nativeSpoken.length, 2);
+    assert.equal(
+      synthRequests.length,
+      1,
+      'Offline reading must not wait on remote /synthesize'
+    );
+  } finally {
+    engine.stop();
+    engine.resetRemoteServerWakeupForTest();
+    globalThis.fetch = originalFetch;
+    setNativeTtsPluginForTest(null);
+    setNativePlatformOverrideForTest(null);
+    setRemoteServerOverrideForTest(null);
+    setDeviceOfflineOverrideForTest(null);
+  }
+});
+

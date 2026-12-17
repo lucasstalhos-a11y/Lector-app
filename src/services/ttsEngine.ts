@@ -13,6 +13,8 @@ import {
   formatNativeTtsErrorMessage,
   getCachedNativeVoices,
   isCapacitorNativePlatform,
+  isDeviceOffline,
+  isNativeWithRemoteVoiceServer,
   loadNativeTtsPlugin,
   mapRangeStartToWordIndex,
   resolveNativeVoiceIndex,
@@ -979,6 +981,20 @@ export class NeuralTTSEngine {
   private consecutiveFailureCount: number = 0;
   private errorSeq: number = 0;
   private hasNotifiedNativeFallback: boolean = false;
+  private remoteServerState: 'unknown' | 'waking' | 'ready' = 'unknown';
+  private remoteWakeupInFlight: boolean = false;
+  private remoteWakeupRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private remoteWakeupAbortController: AbortController | null = null;
+  private remoteOnlineHandler: (() => void) | null = null;
+  private nativeRemoteSynthesisTimeoutMs: number = 8_000;
+  private remoteHealthProbeTimeoutMs: number = 65_000;
+  private remoteWakeupRetryDelayMs: number = 4_000;
+  private lastLookaheadArgs: {
+    texts: string[];
+    rate: number;
+    lang: SupportedDocLang;
+    voice?: SupportedNeuralVoice;
+  } | null = null;
 
   private synthesisCache = new Map<string, CachedSynthesisEntry>();
   private inFlightHighSynthesis = new Map<
@@ -1630,6 +1646,171 @@ export class NeuralTTSEngine {
   }
 
   /**
+   * Sends a non-blocking `GET /api/health` ping when running in the installed APK
+   * with a remote voice server configured (e.g. Render free tier). Keeps retrying
+   * in the background until the server wakes up, then automatically restores
+   * studio Microsoft Edge voices from the next paragraph onward.
+   * No-op in standard web/browser sessions or when no remote server URL is set.
+   */
+  public wakeUpRemoteVoiceServer(): void {
+    if (!isNativeWithRemoteVoiceServer()) return;
+
+    this.ensureRemoteOnlineListener();
+
+    if (this.remoteServerState === 'ready' || this.remoteWakeupInFlight) {
+      return;
+    }
+
+    if (isDeviceOffline()) {
+      this.remoteServerState = 'waking';
+      return;
+    }
+
+    this.clearRemoteWakeupRetryTimer();
+    this.remoteWakeupInFlight = true;
+
+    const controller = new AbortController();
+    this.remoteWakeupAbortController = controller;
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, this.remoteHealthProbeTimeoutMs);
+
+    void fetch(resolveApiUrl('/api/health'), {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error(`Health check returned HTTP ${res.status}`);
+        }
+        this.markRemoteServerReady();
+      })
+      .catch(() => {
+        if (this.remoteWakeupAbortController !== controller) {
+          return;
+        }
+        if (this.remoteServerState !== 'ready') {
+          this.remoteServerState = 'waking';
+          this.scheduleRemoteWakeupRetry();
+        }
+      })
+      .finally(() => {
+        clearTimeout(timeoutId);
+        if (this.remoteWakeupAbortController === controller) {
+          this.remoteWakeupAbortController = null;
+        }
+        this.remoteWakeupInFlight = false;
+      });
+  }
+
+  private ensureRemoteOnlineListener(): void {
+    if (this.remoteOnlineHandler || typeof window === 'undefined') return;
+    const handler = () => {
+      if (
+        isNativeWithRemoteVoiceServer() &&
+        this.remoteServerState !== 'ready'
+      ) {
+        this.wakeUpRemoteVoiceServer();
+      }
+    };
+    this.remoteOnlineHandler = handler;
+    window.addEventListener('online', handler);
+  }
+
+  private clearRemoteWakeupRetryTimer(): void {
+    if (this.remoteWakeupRetryTimer !== null) {
+      clearTimeout(this.remoteWakeupRetryTimer);
+      this.remoteWakeupRetryTimer = null;
+    }
+  }
+
+  private scheduleRemoteWakeupRetry(): void {
+    if (!isNativeWithRemoteVoiceServer()) return;
+    if (this.remoteServerState === 'ready') return;
+    if (isDeviceOffline()) return;
+    if (this.remoteWakeupRetryTimer !== null) return;
+
+    this.remoteWakeupRetryTimer = setTimeout(() => {
+      this.remoteWakeupRetryTimer = null;
+      if (
+        isNativeWithRemoteVoiceServer() &&
+        this.remoteServerState !== 'ready' &&
+        !isDeviceOffline()
+      ) {
+        this.wakeUpRemoteVoiceServer();
+      }
+    }, this.remoteWakeupRetryDelayMs);
+  }
+
+  private markRemoteServerReady(): void {
+    const wasWaking = this.remoteServerState === 'waking';
+    this.remoteServerState = 'ready';
+    this.hasNotifiedNativeFallback = false;
+    this.clearRemoteWakeupRetryTimer();
+    if (this.remoteWakeupAbortController) {
+      const activeProbe = this.remoteWakeupAbortController;
+      this.remoteWakeupAbortController = null;
+      this.remoteWakeupInFlight = false;
+      activeProbe.abort();
+    }
+
+    // If we are mid-paragraph on the tablet fallback voice and know the upcoming
+    // paragraphs, pre-synthesize the next paragraph right away in the user's chosen
+    // studio Edge voice so the handover at the next paragraph boundary is instant.
+    if (
+      wasWaking &&
+      this.state.isPlaying &&
+      this.activeEngine === 'native' &&
+      this.lastLookaheadArgs
+    ) {
+      const lookahead = this.lastLookaheadArgs;
+      this.prefetchParagraphs(
+        lookahead.texts,
+        this.state.rate,
+        this.state.lang,
+        this.state.voice
+      );
+    }
+  }
+
+  public getRemoteServerStateForTest(): 'unknown' | 'waking' | 'ready' {
+    return this.remoteServerState;
+  }
+
+  public configureRemoteServerTimingsForTest(options: {
+    synthesisTimeoutMs?: number;
+    healthProbeTimeoutMs?: number;
+    retryDelayMs?: number;
+  }): void {
+    if (options.synthesisTimeoutMs !== undefined) {
+      this.nativeRemoteSynthesisTimeoutMs = options.synthesisTimeoutMs;
+    }
+    if (options.healthProbeTimeoutMs !== undefined) {
+      this.remoteHealthProbeTimeoutMs = options.healthProbeTimeoutMs;
+    }
+    if (options.retryDelayMs !== undefined) {
+      this.remoteWakeupRetryDelayMs = options.retryDelayMs;
+    }
+  }
+
+  public resetRemoteServerWakeupForTest(): void {
+    this.clearRemoteWakeupRetryTimer();
+    if (this.remoteWakeupAbortController) {
+      this.remoteWakeupAbortController.abort();
+      this.remoteWakeupAbortController = null;
+    }
+    if (this.remoteOnlineHandler && typeof window !== 'undefined') {
+      window.removeEventListener('online', this.remoteOnlineHandler);
+      this.remoteOnlineHandler = null;
+    }
+    this.remoteWakeupInFlight = false;
+    this.remoteServerState = 'unknown';
+    this.hasNotifiedNativeFallback = false;
+    this.lastLookaheadArgs = null;
+  }
+
+  /**
    * Asks the local server to pre-warm the opened document's paragraphs in the
    * background using the exact citation-masked spoken text and voice/rate settings.
    * Once the server acknowledges (202), waits briefly (800ms) and gently pulls the
@@ -1644,6 +1825,12 @@ export class NeuralTTSEngine {
     voiceOverride?: SupportedNeuralVoice
   ) {
     if (shouldUseNativeDeviceTts()) return;
+    if (isNativeWithRemoteVoiceServer()) {
+      if (isDeviceOffline() || this.remoteServerState !== 'ready') {
+        this.wakeUpRemoteVoiceServer();
+        return;
+      }
+    }
     if (!Array.isArray(paragraphs) || paragraphs.length === 0) return;
 
     const clampedRate =
@@ -1778,7 +1965,8 @@ export class NeuralTTSEngine {
     rateStr: string,
     skipCitations: boolean,
     signal?: AbortSignal,
-    priority: 'high' | 'low' = 'high'
+    priority: 'high' | 'low' = 'high',
+    timeoutOverrideMs?: number
   ): Promise<CachedSynthesisEntry> {
     const cacheKey = this.buildCacheKey(text, voice, rateStr, skipCitations);
     const cached = this.synthesisCache.get(cacheKey);
@@ -1860,9 +2048,15 @@ export class NeuralTTSEngine {
             signal.addEventListener('abort', onCallerAbort, { once: true });
           }
         }
-        // High-priority timeout (26s) comfortably exceeds server worst-case (~22s)
-        // so the client receives server recovery audio instead of aborting prematurely.
-        const timeoutMs = priority === 'high' ? 26_000 : 10_000;
+        // High-priority timeout (26s on web; ~8s in native APK with remote server)
+        // so web playback allows full server recovery while APK falls back promptly
+        // to tablet voice if the remote server is still waking up.
+        const timeoutMs =
+          timeoutOverrideMs !== undefined
+            ? timeoutOverrideMs
+            : priority === 'high'
+              ? 26_000
+              : 10_000;
         const timeoutHandle = setTimeout(() => {
           timedOut = true;
           fetchController.abort();
@@ -2014,6 +2208,13 @@ export class NeuralTTSEngine {
   ) {
     if (shouldUseNativeDeviceTts()) return;
     if (!Array.isArray(texts) || texts.length === 0) return;
+    if (isNativeWithRemoteVoiceServer()) {
+      this.lastLookaheadArgs = { texts, rate, lang, voice: voiceOverride };
+      if (isDeviceOffline() || this.remoteServerState !== 'ready') {
+        this.wakeUpRemoteVoiceServer();
+        return;
+      }
+    }
 
     const clampedRate =
       Math.round(Math.max(0.5, Math.min(2.0, rate)) * 100) / 100;
@@ -3458,6 +3659,7 @@ export class NeuralTTSEngine {
     suppressTrailingBreath: boolean = false
   ) {
     const useNativeDeviceTts = shouldUseNativeDeviceTts();
+    const nativeWithRemoteServer = isNativeWithRemoteVoiceServer();
     if (!useNativeDeviceTts) {
       this.probeHardwareAudioLatency();
       this.primePersistentAudioForGesture();
@@ -3525,10 +3727,16 @@ export class NeuralTTSEngine {
       ? undefined
       : this.synthesisCache.get(cacheKey);
 
+    const bypassRemoteForNow =
+      nativeWithRemoteServer &&
+      !alreadyCached &&
+      (isDeviceOffline() || this.remoteServerState === 'waking');
+
     this.state = {
       isPlaying: true,
       isPaused: false,
-      isSynthesizing: !useNativeDeviceTts && !alreadyCached,
+      isSynthesizing:
+        !useNativeDeviceTts && !bypassRemoteForNow && !alreadyCached,
       isUpdatingRate: false,
       paragraphId: initialVisual.paragraphId,
       // Wait for real audio playback before lighting up the active word marker!
@@ -3550,6 +3758,31 @@ export class NeuralTTSEngine {
     // Native APK without a configured external TTS server: speak directly on device
     // using `@capacitor-community/text-to-speech` without hitting `/synthesize`.
     if (useNativeDeviceTts) {
+      void this.speakWithNativeCapacitorTts(
+        paragraphId,
+        text,
+        clampedRate,
+        safeLang,
+        voice,
+        currentSession,
+        clampedStartIdx
+      );
+      return;
+    }
+
+    // Native APK WITH remote server configured, while offline or server is waking up:
+    // speak this paragraph immediately with the tablet's voice and keep polling /api/health
+    // in the background so studio voices take over automatically on the next paragraph.
+    if (bypassRemoteForNow) {
+      this.wakeUpRemoteVoiceServer();
+      if (!this.hasNotifiedNativeFallback) {
+        this.hasNotifiedNativeFallback = true;
+        this.reportSpeechError(
+          isDeviceOffline()
+            ? 'Offline — using tablet voice.'
+            : 'Voice server is waking up — using tablet voice for now.'
+        );
+      }
       void this.speakWithNativeCapacitorTts(
         paragraphId,
         text,
@@ -3598,10 +3831,41 @@ export class NeuralTTSEngine {
       }
     };
 
+    const fallbackToNativeWhileWaking = () => {
+      if (nativeWithRemoteServer) {
+        this.remoteServerState = 'waking';
+        this.wakeUpRemoteVoiceServer();
+      }
+      if (!this.hasNotifiedNativeFallback) {
+        this.hasNotifiedNativeFallback = true;
+        this.reportSpeechError(
+          isDeviceOffline()
+            ? 'Offline — using tablet voice.'
+            : nativeWithRemoteServer
+              ? 'Voice server is waking up — using tablet voice for now.'
+              : 'Voice server unreachable — using device voice.'
+        );
+      }
+      void this.speakWithNativeCapacitorTts(
+        paragraphId,
+        text,
+        clampedRate,
+        safeLang,
+        voice,
+        currentSession,
+        pendingTargetWordIdx
+      );
+    };
+
     try {
       let entry: CachedSynthesisEntry | null = null;
       let lastErr: unknown = null;
-      const retryDelaysMs = [550, 1350];
+      // On APK with remote server, allow a single ~8s attempt so cold-starting
+      // servers never create long silences; web keeps its resilient multi-retry loop.
+      const retryDelaysMs = nativeWithRemoteServer ? [] : [550, 1350];
+      const foregroundTimeoutMs = nativeWithRemoteServer
+        ? this.nativeRemoteSynthesisTimeoutMs
+        : undefined;
 
       for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
         if (currentSession !== this.sessionCounter || controller.signal.aborted) {
@@ -3614,7 +3878,8 @@ export class NeuralTTSEngine {
             edgeRateStr,
             this.state.skipCitations,
             controller.signal,
-            'high'
+            'high',
+            foregroundTimeoutMs
           );
           break;
         } catch (attemptErr: unknown) {
@@ -3653,21 +3918,7 @@ export class NeuralTTSEngine {
           pendingTargetWordIdx = this.state.wordIndex;
         }
         if (isCapacitorNativePlatform()) {
-          if (!this.hasNotifiedNativeFallback) {
-            this.hasNotifiedNativeFallback = true;
-            this.reportSpeechError(
-              'Voice server unreachable — using device voice.'
-            );
-          }
-          void this.speakWithNativeCapacitorTts(
-            paragraphId,
-            text,
-            clampedRate,
-            safeLang,
-            voice,
-            currentSession,
-            pendingTargetWordIdx
-          );
+          fallbackToNativeWhileWaking();
           return;
         }
         this.speakWithBrowserSpeechFallback(
@@ -3679,6 +3930,10 @@ export class NeuralTTSEngine {
           pendingTargetWordIdx
         );
         return;
+      }
+
+      if (nativeWithRemoteServer) {
+        this.markRemoteServerReady();
       }
 
       if (entry.skipped || !entry.audioBase64) {
@@ -3711,21 +3966,7 @@ export class NeuralTTSEngine {
       }
       console.error('Unexpected neural TTS error, using local fallback:', err);
       if (isCapacitorNativePlatform()) {
-        if (!this.hasNotifiedNativeFallback) {
-          this.hasNotifiedNativeFallback = true;
-          this.reportSpeechError(
-            'Voice server unreachable — using device voice.'
-          );
-        }
-        void this.speakWithNativeCapacitorTts(
-          paragraphId,
-          text,
-          clampedRate,
-          safeLang,
-          voice,
-          currentSession,
-          pendingTargetWordIdx
-        );
+        fallbackToNativeWhileWaking();
         return;
       }
       this.speakWithBrowserSpeechFallback(
@@ -3855,6 +4096,7 @@ export class NeuralTTSEngine {
       this.audioLeveler.resetToUnity();
       this.consecutiveFailureCount = 0;
       this.hasNotifiedNativeFallback = false;
+      this.lastLookaheadArgs = null;
       this.onParagraphFinished = null;
       this.cancelPendingPrefetch();
       this.cancelClientPrewarmPull();
@@ -3943,7 +4185,10 @@ export class NeuralTTSEngine {
             edgeRateStr,
             skipCitations,
             hotSwapController.signal,
-            'high'
+            'high',
+            isNativeWithRemoteVoiceServer()
+              ? this.nativeRemoteSynthesisTimeoutMs
+              : undefined
           );
 
           if (
@@ -4148,7 +4393,10 @@ export class NeuralTTSEngine {
           edgeRateStr,
           skipCitations,
           hotSwapController.signal,
-          'high'
+          'high',
+          isNativeWithRemoteVoiceServer()
+            ? this.nativeRemoteSynthesisTimeoutMs
+            : undefined
         );
 
         if (
@@ -4249,7 +4497,10 @@ export class NeuralTTSEngine {
             edgeRateStr,
             skipCitations,
             hotSwapController.signal,
-            'high'
+            'high',
+            isNativeWithRemoteVoiceServer()
+              ? this.nativeRemoteSynthesisTimeoutMs
+              : undefined
           );
 
           if (

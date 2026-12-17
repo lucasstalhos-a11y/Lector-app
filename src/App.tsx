@@ -76,6 +76,7 @@ import {
   buildStudyNotesMarkdown,
   downloadMarkdownFile,
 } from './services/localExport';
+import { ttsEngine } from './services/ttsEngine';
 
 const FALLBACK_EMPTY_PAGE: StudyPage = {
   pageNumber: 1,
@@ -221,6 +222,10 @@ export default function App() {
       setToastMessage((prev) => (prev === msg ? null : prev));
       toastTimerRef.current = null;
     }, 3500);
+  }, []);
+
+  useEffect(() => {
+    ttsEngine.wakeUpRemoteVoiceServer();
   }, []);
 
   useEffect(() => {

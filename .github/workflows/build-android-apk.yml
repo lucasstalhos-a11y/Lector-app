@@ -34,6 +34,8 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build web bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.LECTOR_SERVER_URL }}
         run: npm run build
 
       - name: Sync Capacitor Android project
@@ -77,5 +79,5 @@ jobs:
           name: Lector v1.0.${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           make_latest: true
-          body: "Download Lector-v1.0.${{ github.run_number }}.apk below and open it on your Android device to install or update."
+          body_path: RELEASE_NOTES.md
           files: Lector-v1.0.${{ github.run_number }}.apk
