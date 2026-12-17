@@ -3244,7 +3244,237 @@ test('Skip References Upgrade: handles long multi-citations, Chicago style, glue
   );
 });
 
+test('APK On-Device Word Lookup: uses curated lexicon first, resolves live public sources directly, and surfaces short notice on failure', async () => {
+  const { resolveWordExplanation } = await import(
+    '../src/services/wordLookup.ts'
+  );
 
+  // 1. Curated lexicon hit never performs network requests
+  let fetchCalledForCurated = false;
+  const curated = await resolveWordExplanation(
+    {
+      word: 'hemoglobin',
+      sentenceContext: 'Hemoglobin transports oxygen in red blood cells.',
+      docLang: 'en-US',
+    },
+    {
+      fetchImpl: (async () => {
+        fetchCalledForCurated = true;
+        throw new Error('Should not fetch for curated lexicon entry');
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.equal(fetchCalledForCurated, false);
+  assert.ok(curated !== null);
+  assert.equal(curated.source, 'curated');
+  assert.ok(curated.explanation.meaning.length > 15);
+  assert.equal(curated.lookupError, undefined);
 
+  // 2. Live dictionary lookup works directly on-device via fetchImpl
+  const live = await resolveWordExplanation(
+    {
+      word: 'serendipity',
+      sentenceContext: 'The discovery happened by pure serendipity in the lab.',
+      docLang: 'en-US',
+    },
+    {
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('api.dictionaryapi.dev')) {
+          return new Response(
+            JSON.stringify([
+              {
+                word: 'serendipity',
+                phonetic: '/ˌsɛɹənˈdɪpɪti/',
+                meanings: [
+                  {
+                    partOfSpeech: 'noun',
+                    definitions: [
+                      {
+                        definition:
+                          'An unsought, unintended, and unexpected but fortunate discovery.',
+                        example: 'Finding the archive was pure serendipity.',
+                      },
+                    ],
+                    synonyms: ['fortuity', 'chance'],
+                  },
+                ],
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.ok(live !== null);
+  assert.equal(live.source, 'live');
+  assert.ok(live.explanation.meaning.includes('fortunate discovery'));
+  assert.equal(live.lookupError, undefined);
 
+  // 3. Offline/failing lookup returns fallback with a clear short notice
+  const failed = await resolveWordExplanation(
+    {
+      word: 'zyzzxword',
+      sentenceContext: 'A completely invented zyzzxword appeared in the note.',
+      docLang: 'en-US',
+    },
+    {
+      fetchImpl: (async () => {
+        throw new Error('Network unreachable');
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.ok(failed !== null);
+  assert.equal(failed.source, 'fallback');
+  assert.ok(failed.explanation.meaning.length > 10);
+  assert.ok(
+    typeof failed.lookupError === 'string' && failed.lookupError.length > 10,
+    'Expected clear short lookupError when live sources fail'
+  );
+});
 
+test('APK Native Capacitor TTS: routes native APK without server URL to device voices, preserves server override, tracks word highlights, and reports voice errors', async () => {
+  const { hasExplicitApiServerUrl } = await import(
+    '../src/services/apiClient.ts'
+  );
+  const {
+    shouldUseNativeDeviceTts,
+    resolveNativeVoiceIndex,
+    setNativePlatformOverrideForTest,
+    setNativeTtsPluginForTest,
+  } = await import('../src/services/nativeTts.ts');
+  const { NeuralTTSEngine } = await import('../src/services/ttsEngine.ts');
+
+  // 1. Engine routing policy: native without server URL -> device TTS; native with server URL -> Edge server
+  assert.equal(hasExplicitApiServerUrl({ envBaseUrl: '', storedBaseUrl: '' }), false);
+  assert.equal(
+    hasExplicitApiServerUrl({ envBaseUrl: 'https://lector.run.app', storedBaseUrl: '' }),
+    true
+  );
+  assert.equal(
+    shouldUseNativeDeviceTts({ isNative: false, hasServerUrl: false }),
+    false
+  );
+  assert.equal(
+    shouldUseNativeDeviceTts({ isNative: true, hasServerUrl: false }),
+    true
+  );
+  assert.equal(
+    shouldUseNativeDeviceTts({ isNative: true, hasServerUrl: true }),
+    false
+  );
+
+  // 2. Voice selection picks matching installed tablet voice per language
+  const deviceVoices = [
+    { name: 'English US', lang: 'en-US', localService: true },
+    { name: 'Swedish SE', lang: 'sv-SE', localService: true },
+    { name: 'Spanish ES', lang: 'es-ES', localService: true },
+    { name: 'Italian IT', lang: 'it-IT', localService: true },
+  ];
+  assert.equal(resolveNativeVoiceIndex(deviceVoices, 'sv-SE', 0), 1);
+  assert.equal(resolveNativeVoiceIndex(deviceVoices, 'es-ES', 0), 2);
+  assert.equal(resolveNativeVoiceIndex(deviceVoices, 'it-IT', 0), 3);
+
+  // 3. End-to-end NeuralTTSEngine playback on native APK with mocked Capacitor TextToSpeech plugin
+  const spokenCalls: Array<{ text: string; lang?: string; rate?: number; voice?: number }> = [];
+  let rangeCb: ((ev: { start: number; end: number }) => void) | null = null;
+  let shouldRejectNext = false;
+
+  setNativePlatformOverrideForTest(true);
+  setNativeTtsPluginForTest({
+    getSupportedVoices: async () => ({ voices: deviceVoices }),
+    isLanguageSupported: async ({ lang }) => ({
+      supported: lang !== 'sv-SE' || !shouldRejectNext,
+    }),
+    addListener: async (_eventName, cb) => {
+      rangeCb = cb;
+      return {
+        remove: async () => {
+          rangeCb = null;
+        },
+      };
+    },
+    stop: async () => {},
+    speak: async (opts) => {
+      if (shouldRejectNext) {
+        throw new Error('Language not supported on device');
+      }
+      spokenCalls.push({
+        text: opts.text,
+        lang: opts.lang,
+        rate: opts.rate,
+        voice: opts.voice,
+      });
+      // Emit onRangeStart on the 2nd word ("transporterar")
+      const secondWordPos = opts.text.indexOf('transporterar');
+      if (secondWordPos >= 0 && rangeCb) {
+        rangeCb({ start: secondWordPos, end: secondWordPos + 13 });
+      }
+    },
+  });
+
+  const engine = new NeuralTTSEngine();
+  const seenWordIndices: number[] = [];
+  let lastErrorMsg = '';
+  engine.subscribe((st) => {
+    if (st.wordIndex >= 0) {
+      seenWordIndices.push(st.wordIndex);
+    }
+    if (st.lastError?.message) {
+      lastErrorMsg = st.lastError.message;
+    }
+  });
+
+  try {
+    let finishedId = '';
+    const donePromise = new Promise<void>((resolve) => {
+      void engine.speakParagraph(
+        'p-native-1',
+        'Hemoglobin transporterar syre (Bohr, 1904) i blodet.',
+        1.25,
+        'sv-SE',
+        (id) => {
+          finishedId = id;
+          resolve();
+        }
+      );
+    });
+
+    await donePromise;
+    assert.equal(finishedId, 'p-native-1');
+    assert.equal(spokenCalls.length, 1);
+    assert.equal(spokenCalls[0].lang, 'sv-SE');
+    assert.equal(spokenCalls[0].rate, 1.25);
+    assert.equal(spokenCalls[0].voice, 1);
+    assert.equal(
+      spokenCalls[0].text.includes('Bohr'),
+      false,
+      'Skip references must filter out citations on native Capacitor TTS'
+    );
+    assert.ok(
+      seenWordIndices.includes(0) && seenWordIndices.includes(1),
+      `Expected word highlight updates from native TTS, got: ${JSON.stringify(seenWordIndices)}`
+    );
+
+    // 4. Voice failure emits clear short error message instead of failing silently
+    shouldRejectNext = true;
+    await engine.speakParagraph(
+      'p-native-err',
+      'Detta saknar svensk röst.',
+      1.0,
+      'sv-SE'
+    );
+    // Allow microtasks from async speakWithNativeCapacitorTts to settle
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(
+      lastErrorMsg.includes('Swedish voice is not available'),
+      `Expected clear Swedish voice error notice, got: "${lastErrorMsg}"`
+    );
+  } finally {
+    engine.stop();
+    setNativeTtsPluginForTest(null);
+    setNativePlatformOverrideForTest(null);
+  }
+});

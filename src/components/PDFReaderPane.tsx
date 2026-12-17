@@ -2231,10 +2231,24 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   const onSelectPageRef = useRef(onSelectPage);
   onSelectPageRef.current = onSelectPage;
 
+  const onShowToastRef = useRef(onShowToast);
+  onShowToastRef.current = onShowToast;
+
+  const lastShownTtsErrorSeqRef = useRef<number>(0);
+
   const lastFollowedWordKeyRef = useRef<string>('');
 
   useEffect(() => {
     ttsEngine.subscribe((st) => {
+      if (
+        st.lastError &&
+        st.lastError.message &&
+        st.lastError.seq > lastShownTtsErrorSeqRef.current
+      ) {
+        lastShownTtsErrorSeqRef.current = st.lastError.seq;
+        onShowToastRef.current?.(st.lastError.message);
+      }
+
       // 1. Direct DOM update for bottom status word pill (zero React re-render)
       if (statusWordTextRef.current) {
         const nextWordLabel = st.isSynthesizing

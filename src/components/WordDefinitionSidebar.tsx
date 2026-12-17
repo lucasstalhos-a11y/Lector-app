@@ -10,6 +10,11 @@ import {
   SupportedWordLang,
 } from '../services/wordLexicon';
 import { resolveApiUrl } from '../services/apiClient';
+import { isNativeMobileShell } from '../services/androidNative';
+import {
+  isGenericWordMeaning,
+  resolveWordExplanation,
+} from '../services/wordLookup';
 import { useEnvironment } from '../hooks/useEnvironment';
 
 export interface WordDefinitionTarget {
@@ -36,7 +41,11 @@ interface WordDefinitionSidebarProps {
 const LOCAL_WORD_CACHE_STORAGE_KEY = 'studielasare_local_word_cache_v1';
 const MAX_CLIENT_WORD_CACHE = 300;
 const clientWordCache = new Map<string, RichWordExplanation>();
-const inFlightRequests = new Map<string, Promise<RichWordExplanation | null>>();
+interface FetchedWordResult {
+  explanation: RichWordExplanation | null;
+  errorMessage?: string;
+}
+const inFlightRequests = new Map<string, Promise<FetchedWordResult>>();
 let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
 
 function loadPersistedWordCache(): void {
@@ -125,12 +134,12 @@ async function fetchVerifiedWordExplanation(
   signal?: AbortSignal,
   isPrefetch: boolean = false,
   docLangHint?: SupportedWordLang
-): Promise<RichWordExplanation | null> {
-  if (!cleanWord) return null;
+): Promise<FetchedWordResult> {
+  if (!cleanWord) return { explanation: null };
 
   const key = getCacheKey(cleanWord, lang, sentenceContext);
   const cached = clientWordCache.get(key);
-  if (cached) return cached;
+  if (cached) return { explanation: cached };
 
   // Om ett identiskt anrop redan pågår (t.ex. startat via hover-prefetch), återanvänd det!
   const existingPromise = inFlightRequests.get(key);
@@ -138,8 +147,39 @@ async function fetchVerifiedWordExplanation(
     return existingPromise;
   }
 
-  const requestPromise = (async (): Promise<RichWordExplanation | null> => {
+  const requestPromise = (async (): Promise<FetchedWordResult> => {
     try {
+      // Native Capacitor APK: run lookup directly on device (CapacitorHttp bypasses CORS)
+      if (isNativeMobileShell()) {
+        const result = await resolveWordExplanation(
+          {
+            word: cleanWord,
+            sentenceContext,
+            preferredLanguage: lang,
+            docLang: docLangHint,
+          },
+          { signal }
+        );
+        if (!result) {
+          return {
+            explanation: null,
+            errorMessage: 'Could not look up this word.',
+          };
+        }
+        const data = result.explanation;
+        if (result.source === 'curated' || result.source === 'live') {
+          const finalLang = data.language || lang;
+          const finalKey = getCacheKey(cleanWord, finalLang, sentenceContext);
+          setClientWordCache(finalKey, data);
+          setClientWordCache(key, data);
+        }
+        return {
+          explanation: data,
+          errorMessage: result.lookupError,
+        };
+      }
+
+      // Standard web browser / PWA: keep using Express /api/word-explain
       const res = await fetch(resolveApiUrl('/api/word-explain'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -154,29 +194,37 @@ async function fetchVerifiedWordExplanation(
         signal,
       });
 
-      if (!res.ok) return null;
+      if (!res.ok) {
+        return {
+          explanation: null,
+          errorMessage: 'Definition lookup failed — showing basic info.',
+        };
+      }
       const data = (await res.json()) as RichWordExplanation;
       if (data && data.meaning) {
-        const isGenericBoilerplate =
-          data.meaning.includes('(base form:') ||
-          data.meaning.includes('(grundform:') ||
-          data.meaning.includes('(forma base:') ||
-          data.meaning.includes('(lema:') ||
-          data.meaning.startsWith('English ') ||
-          data.meaning.startsWith('Svenskt ') ||
-          data.meaning.startsWith('Termine italiano') ||
-          data.meaning.startsWith('Término español');
-        if (!isPrefetch || !isGenericBoilerplate) {
+        const generic = isGenericWordMeaning(data.meaning);
+        if (!isPrefetch || !generic) {
           const finalLang = data.language || lang;
           const finalKey = getCacheKey(cleanWord, finalLang, sentenceContext);
           setClientWordCache(finalKey, data);
           setClientWordCache(key, data);
         }
-        return data;
+        return {
+          explanation: data,
+          errorMessage: generic
+            ? 'No full dictionary entry found — showing basic info.'
+            : undefined,
+        };
       }
-      return null;
+      return {
+        explanation: null,
+        errorMessage: 'Definition lookup failed — showing basic info.',
+      };
     } catch {
-      return null;
+      return {
+        explanation: null,
+        errorMessage: 'Could not reach dictionary — showing basic offline info.',
+      };
     } finally {
       inFlightRequests.delete(key);
     }
@@ -282,6 +330,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
     docLangHint || 'en'
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [lookupNotice, setLookupNotice] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const loadExplanation = async (
@@ -296,6 +345,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       docLangHint
     );
     setActiveLang(detected);
+    setLookupNotice(null);
 
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -350,6 +400,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       );
       setExplanation(offlineFallback);
       setActiveLang(offlineFallback.language);
+      setLookupNotice('Offline — showing basic word info.');
       setIsLoading(false);
       return;
     }
@@ -373,9 +424,10 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
 
     if (controller.signal.aborted) return;
 
-    if (fetched) {
-      setExplanation(fetched);
-      setActiveLang(fetched.language || detected);
+    if (fetched.explanation) {
+      setExplanation(fetched.explanation);
+      setActiveLang(fetched.explanation.language || detected);
+      setLookupNotice(fetched.errorMessage || null);
     } else {
       // Fallback till morfologisk/kontextuell basanalys vid offline/nätverksfel så sidopanelen aldrig fastnar i evig skeleton-laddning
       const fallback = buildInstantRichWordExplanation(
@@ -385,6 +437,10 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       );
       setExplanation(fallback);
       setActiveLang(fallback.language);
+      setLookupNotice(
+        fetched.errorMessage ||
+          'Could not fetch definition — showing basic offline info.'
+      );
     }
     setIsLoading(false);
   };
@@ -392,6 +448,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   useEffect(() => {
     if (!target) {
       setExplanation(null);
+      setLookupNotice(null);
       setIsLoading(false);
       return;
     }
@@ -660,6 +717,15 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
           <>
             {/* Primary Definition */}
             <div className="space-y-3">
+              {lookupNotice && (
+                <p
+                  role="status"
+                  className="text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5"
+                >
+                  {lookupNotice}
+                </p>
+              )}
+
               <p className="text-[17px] leading-[1.55] font-medium tracking-[-0.01em] text-black dark:text-white">
                 {explanation.meaning}
               </p>

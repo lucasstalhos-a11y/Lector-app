@@ -94,3 +94,30 @@ export function getCustomApiBaseUrl(): string {
     return '';
   }
 }
+
+export function getConfiguredApiBaseUrl(options?: {
+  envBaseUrl?: string;
+  storedBaseUrl?: string;
+}): string {
+  let envBase = options?.envBaseUrl;
+  if (envBase === undefined && typeof import.meta !== 'undefined') {
+    const metaEnv = (
+      import.meta as unknown as { env?: Record<string, string | undefined> }
+    ).env;
+    envBase = metaEnv?.VITE_API_BASE_URL;
+  }
+
+  let storedBase = options?.storedBaseUrl;
+  if (storedBase === undefined) {
+    storedBase = getCustomApiBaseUrl();
+  }
+
+  return normalizeApiBaseUrl(storedBase) || normalizeApiBaseUrl(envBase);
+}
+
+export function hasExplicitApiServerUrl(options?: {
+  envBaseUrl?: string;
+  storedBaseUrl?: string;
+}): boolean {
+  return getConfiguredApiBaseUrl(options).length > 0;
+}

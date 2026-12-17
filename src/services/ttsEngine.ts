@@ -7,6 +7,18 @@ import {
 import { resolveApiUrl } from './apiClient.ts';
 import type { SpeechSegment } from './ttsReadingFlow.ts';
 import { BroadcastAudioLeveler } from './audioLoudness.ts';
+import {
+  buildNativeSpeechChunks,
+  estimateNativeWordOffsetsMs,
+  formatNativeTtsErrorMessage,
+  getCachedNativeVoices,
+  isCapacitorNativePlatform,
+  loadNativeTtsPlugin,
+  mapRangeStartToWordIndex,
+  resolveNativeVoiceIndex,
+  shouldUseNativeDeviceTts,
+  type NativeSpeechChunk,
+} from './nativeTts.ts';
 
 export interface SynthesizedWordTiming {
   text: string;
@@ -132,6 +144,7 @@ export interface ActiveSpeechState {
   lang: SupportedDocLang;
   voice: SupportedNeuralVoice;
   skipCitations: boolean;
+  lastError?: { message: string; seq: number } | null;
 }
 
 type SpeechStateCallback = (state: ActiveSpeechState) => void;
@@ -960,10 +973,12 @@ export class NeuralTTSEngine {
   private activeParagraphText: string = '';
   private activeIsHeading: boolean = false;
   private activeHasExactBoundaries: boolean = false;
-  private activeEngine: 'edge' | 'fallback' = 'edge';
+  private activeEngine: 'edge' | 'native' | 'fallback' = 'edge';
   private activeEarlyEndCallback: (() => void) | null = null;
   private activeCacheKey: string | null = null;
   private consecutiveFailureCount: number = 0;
+  private errorSeq: number = 0;
+  private hasNotifiedNativeFallback: boolean = false;
 
   private synthesisCache = new Map<string, CachedSynthesisEntry>();
   private inFlightHighSynthesis = new Map<
@@ -986,6 +1001,11 @@ export class NeuralTTSEngine {
   private prewarmAbortController: AbortController | null = null;
   private prewarmClientTimer: ReturnType<typeof setTimeout> | null = null;
   private prewarmClientAbortController: AbortController | null = null;
+  private activeNativeSpeech: {
+    session: number;
+    paragraphId: string;
+    cancel: () => void;
+  } | null = null;
   private activeBrowserFallback: {
     session: number;
     paragraphId: string;
@@ -1089,6 +1109,7 @@ export class NeuralTTSEngine {
     lang: 'en-US',
     voice: 'en-US-JennyNeural',
     skipCitations: true,
+    lastError: null,
   };
 
   private listener: SpeechStateCallback | null = null;
@@ -1145,6 +1166,14 @@ export class NeuralTTSEngine {
         ...this.state,
       });
     }
+  }
+
+  private reportSpeechError(message: string) {
+    const clean = String(message || '').trim();
+    if (!clean) return;
+    this.errorSeq += 1;
+    this.state.lastError = { message: clean, seq: this.errorSeq };
+    this.emit();
   }
 
   public formatEdgeRate(rate: number): string {
@@ -1614,6 +1643,7 @@ export class NeuralTTSEngine {
     lang: SupportedDocLang = this.state.lang,
     voiceOverride?: SupportedNeuralVoice
   ) {
+    if (shouldUseNativeDeviceTts()) return;
     if (!Array.isArray(paragraphs) || paragraphs.length === 0) return;
 
     const clampedRate =
@@ -1982,6 +2012,7 @@ export class NeuralTTSEngine {
     lang: SupportedDocLang = this.state.lang,
     voiceOverride?: SupportedNeuralVoice
   ) {
+    if (shouldUseNativeDeviceTts()) return;
     if (!Array.isArray(texts) || texts.length === 0) return;
 
     const clampedRate =
@@ -2265,6 +2296,7 @@ export class NeuralTTSEngine {
     shouldAutoPlay: boolean = true,
     cacheKey?: string
   ) {
+    this.stopNativeCapacitorTts();
     this.stopBrowserSpeechFallback();
     this.detachAudioListeners();
     if (this.audioElement) {
@@ -2641,6 +2673,448 @@ export class NeuralTTSEngine {
     }
   }
 
+  private stopNativeCapacitorTts() {
+    if (this.activeNativeSpeech) {
+      const nativeHandle = this.activeNativeSpeech;
+      this.activeNativeSpeech = null;
+      try {
+        nativeHandle.cancel();
+      } catch {}
+    }
+  }
+
+  private isUsingNativeSpeechEngine(): boolean {
+    return (
+      this.activeEngine === 'native' ||
+      this.activeNativeSpeech !== null ||
+      shouldUseNativeDeviceTts()
+    );
+  }
+
+  /**
+   * Native Android / iOS read-aloud engine backed by `@capacitor-community/text-to-speech`.
+   * Uses the tablet's installed voices (Swedish, English, Spanish, Italian), preserves
+   * skip-citations filtering, tracks exact `onRangeStart` word boundaries when available
+   * with a character-weighted timing fallback, and advances seamlessly page by page.
+   */
+  private async speakWithNativeCapacitorTts(
+    paragraphId: string,
+    text: string,
+    clampedRate: number,
+    safeLang: SupportedDocLang,
+    preferredVoice: SupportedNeuralVoice,
+    currentSession: number,
+    startWordIndex: number
+  ) {
+    if (currentSession !== this.sessionCounter) return;
+
+    this.stopNativeCapacitorTts();
+    this.stopBrowserSpeechFallback();
+    this.detachAudioListeners();
+    if (this.audioElement) {
+      try {
+        this.audioElement.pause();
+      } catch {}
+    }
+
+    const allTokens = tokenizeParagraphWords(text);
+    const skipMask = computeSilentSkippedMask(
+      text,
+      allTokens,
+      this.state.skipCitations
+    );
+    const allSpokenTokens = buildSpokenTokensForTts(
+      allTokens,
+      skipMask,
+      this.state.skipCitations,
+      text
+    );
+
+    const allSpokenItems: Array<{ wordIdx: number; text: string }> = [];
+    let spokenCursor = 0;
+    for (let i = 0; i < allTokens.length; i++) {
+      if (skipMask[i]) continue;
+      const sanitized = allSpokenTokens[spokenCursor++] || '';
+      if (sanitized) {
+        allSpokenItems.push({ wordIdx: i, text: sanitized });
+      }
+    }
+
+    // Build calibrated word-timing table so click-to-seek and skipped-citation markers
+    // stay 1-to-1 aligned with the DOM tokens.
+    const estimatedAllOffsets = estimateNativeWordOffsetsMs(
+      allSpokenItems,
+      clampedRate
+    );
+    const spokenTimingByIdx = new Map<number, { start: number; end: number }>();
+    for (let i = 0; i < allSpokenItems.length; i++) {
+      const start = estimatedAllOffsets[i];
+      const nextStart =
+        i + 1 < estimatedAllOffsets.length
+          ? estimatedAllOffsets[i + 1]
+          : start + Math.max(120, Math.round(280 / clampedRate));
+      spokenTimingByIdx.set(allSpokenItems[i].wordIdx, {
+        start,
+        end: Math.max(start + 60, nextStart - 10),
+      });
+    }
+
+    const expandedWords: SynthesizedWordTiming[] = new Array(allTokens.length);
+    for (let i = 0; i < allTokens.length; i++) {
+      const spokenTiming = spokenTimingByIdx.get(i);
+      if (spokenTiming) {
+        expandedWords[i] = {
+          text: allTokens[i],
+          start: spokenTiming.start,
+          end: spokenTiming.end,
+        };
+      } else {
+        const anchor = i > 0 ? expandedWords[i - 1].end : 0;
+        expandedWords[i] = {
+          text: allTokens[i],
+          start: anchor,
+          end: anchor,
+        };
+      }
+    }
+
+    const spokenItems = allSpokenItems.filter(
+      (item) => item.wordIdx >= Math.max(0, startWordIndex)
+    );
+
+    this.activeEngine = 'native';
+    this.activeHasExactBoundaries = false;
+    this.state.words = expandedWords;
+    this.state.totalWords = expandedWords.length;
+    this.state.isSynthesizing = false;
+    this.state.isUpdatingRate = false;
+
+    const finishParagraph = () => {
+      if (currentSession !== this.sessionCounter) return;
+      this.stopNativeCapacitorTts();
+      this.clearAllDomHighlights();
+      this.consecutiveFailureCount = 0;
+
+      const finishedId = this.activeUnitId || paragraphId;
+      const doneCb = this.onParagraphFinished;
+      this.state.isPlaying = false;
+      this.state.isPaused = false;
+      this.state.isUpdatingRate = false;
+      this.activeMergedWordIndex = -1;
+      this.state.wordIndex = -1;
+      this.state.currentWordText = '';
+      this.state.currentTimeMs = 0;
+
+      if (finishedId && doneCb) {
+        const sessionBeforeCb = this.sessionCounter;
+        doneCb(finishedId);
+        if (sessionBeforeCb === this.sessionCounter && !this.state.isPlaying) {
+          this.emit();
+        }
+      } else {
+        this.emit();
+      }
+    };
+
+    if (spokenItems.length === 0) {
+      queueMicrotask(() => {
+        if (currentSession === this.sessionCounter) {
+          finishParagraph();
+        }
+      });
+      return;
+    }
+
+    const plugin = await loadNativeTtsPlugin();
+    if (currentSession !== this.sessionCounter || this.state.isPaused) {
+      return;
+    }
+
+    if (!plugin) {
+      this.state.isPlaying = false;
+      this.state.isPaused = false;
+      this.state.isSynthesizing = false;
+      this.clearAllDomHighlights();
+      this.reportSpeechError(
+        'Read-aloud voice engine is unavailable on this device.'
+      );
+      return;
+    }
+
+    const chunks = buildNativeSpeechChunks(spokenItems, 260);
+    if (chunks.length === 0) {
+      finishParagraph();
+      return;
+    }
+
+    let cancelled = false;
+    let chunkTimers: Array<ReturnType<typeof setTimeout>> = [];
+    let activeChunkForRange: NativeSpeechChunk | null = null;
+    let sawRangeStartForChunk = false;
+    let rangeListenerHandle: { remove: () => Promise<void> } | null = null;
+
+    const clearChunkTimers = () => {
+      for (let i = 0; i < chunkTimers.length; i++) {
+        clearTimeout(chunkTimers[i]);
+      }
+      chunkTimers = [];
+    };
+
+    const removeRangeListener = () => {
+      if (rangeListenerHandle) {
+        const handle = rangeListenerHandle;
+        rangeListenerHandle = null;
+        void handle.remove().catch(() => undefined);
+      }
+    };
+
+    const handleCancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      activeChunkForRange = null;
+      clearChunkTimers();
+      removeRangeListener();
+      void plugin.stop().catch(() => undefined);
+    };
+
+    const nativeHandle = {
+      session: currentSession,
+      paragraphId,
+      cancel: handleCancel,
+    };
+    this.activeNativeSpeech = nativeHandle;
+
+    const highlightWord = (wordIdx: number) => {
+      if (
+        cancelled ||
+        currentSession !== this.sessionCounter ||
+        this.state.isPaused
+      ) {
+        return;
+      }
+      if (wordIdx !== this.activeMergedWordIndex) {
+        this.activeMergedWordIndex = wordIdx;
+        const visual = this.resolveVisualWordPosition(wordIdx);
+        this.state.paragraphId = visual.paragraphId;
+        this.state.wordIndex = visual.wordIndex;
+        this.state.currentWordText =
+          expandedWords[wordIdx]?.text || allTokens[wordIdx] || '';
+        this.state.currentTimeMs = Math.round(expandedWords[wordIdx]?.start || 0);
+        this.applyDomHighlight(visual.paragraphId, visual.wordIndex);
+        this.emit();
+      }
+    };
+
+    this.emit();
+
+    const voices = await getCachedNativeVoices(plugin);
+    if (cancelled || currentSession !== this.sessionCounter || this.state.isPaused) {
+      return;
+    }
+
+    const langVoices = getVoicesForLang(safeLang);
+    const voiceSlotIdx = Math.max(
+      0,
+      langVoices.findIndex((v) => v.id === preferredVoice)
+    );
+    const selectedVoiceIndex = resolveNativeVoiceIndex(
+      voices,
+      safeLang,
+      voiceSlotIdx
+    );
+
+    if (typeof plugin.addListener === 'function') {
+      try {
+        const handle = await plugin.addListener('onRangeStart', (ev) => {
+          if (
+            cancelled ||
+            currentSession !== this.sessionCounter ||
+            this.state.isPaused ||
+            !activeChunkForRange
+          ) {
+            return;
+          }
+          sawRangeStartForChunk = true;
+          clearChunkTimers();
+          const mappedIdx = mapRangeStartToWordIndex(
+            activeChunkForRange,
+            ev?.start ?? 0
+          );
+          if (mappedIdx >= 0) {
+            highlightWord(mappedIdx);
+          }
+        });
+        if (cancelled || currentSession !== this.sessionCounter) {
+          void handle.remove().catch(() => undefined);
+          return;
+        }
+        rangeListenerHandle = handle;
+      } catch {
+        // Proceed with estimated word highlighting when listener registration is unsupported
+      }
+    }
+
+    try {
+      await plugin.stop().catch(() => undefined);
+
+      for (let c = 0; c < chunks.length; c++) {
+        if (
+          cancelled ||
+          currentSession !== this.sessionCounter ||
+          this.state.isPaused
+        ) {
+          return;
+        }
+
+        const chunk = chunks[c];
+        activeChunkForRange = chunk;
+        sawRangeStartForChunk = false;
+        clearChunkTimers();
+
+        if (chunk.items[0]) {
+          highlightWord(chunk.items[0].wordIdx);
+        }
+
+        const estOffsets = estimateNativeWordOffsetsMs(chunk.items, clampedRate);
+        for (let i = 1; i < chunk.items.length; i++) {
+          const targetWordIdx = chunk.items[i].wordIdx;
+          const delayMs = estOffsets[i];
+          const timer = setTimeout(() => {
+            if (
+              cancelled ||
+              sawRangeStartForChunk ||
+              currentSession !== this.sessionCounter ||
+              this.state.isPaused
+            ) {
+              return;
+            }
+            highlightWord(targetWordIdx);
+          }, delayMs);
+          chunkTimers.push(timer);
+        }
+
+        await plugin.speak({
+          text: chunk.text,
+          lang: safeLang,
+          rate: clampedRate,
+          pitch: 1.0,
+          volume: 1.0,
+          ...(selectedVoiceIndex !== undefined
+            ? { voice: selectedVoiceIndex }
+            : {}),
+          queueStrategy: 0,
+        });
+
+        clearChunkTimers();
+        activeChunkForRange = null;
+      }
+
+      if (
+        !cancelled &&
+        currentSession === this.sessionCounter &&
+        !this.state.isPaused
+      ) {
+        removeRangeListener();
+        if (this.activeNativeSpeech === nativeHandle) {
+          this.activeNativeSpeech = null;
+        }
+        finishParagraph();
+      }
+    } catch (speakErr) {
+      clearChunkTimers();
+      removeRangeListener();
+      if (this.activeNativeSpeech === nativeHandle) {
+        this.activeNativeSpeech = null;
+      }
+      if (
+        cancelled ||
+        currentSession !== this.sessionCounter ||
+        this.state.isPaused
+      ) {
+        return;
+      }
+
+      let languageUnsupported = false;
+      if (typeof plugin.isLanguageSupported === 'function') {
+        try {
+          const check = await plugin.isLanguageSupported({ lang: safeLang });
+          if (check && check.supported === false) {
+            languageUnsupported = true;
+          }
+        } catch {}
+      }
+
+      this.clearAllDomHighlights();
+      this.state.isPlaying = false;
+      this.state.isPaused = false;
+      this.state.isSynthesizing = false;
+      this.state.isUpdatingRate = false;
+      this.activeMergedWordIndex = -1;
+      this.state.wordIndex = -1;
+      this.reportSpeechError(
+        formatNativeTtsErrorMessage(speakErr, safeLang, languageUnsupported)
+      );
+    }
+  }
+
+  private restartNativeSpeechFromCurrentPosition(
+    targetWordIdx?: number,
+    debounceMs: number = 0
+  ) {
+    if (
+      !this.state.isPlaying ||
+      !this.state.paragraphId ||
+      !this.activeParagraphText
+    ) {
+      this.emit();
+      return;
+    }
+
+    const startIdx = Math.max(
+      0,
+      targetWordIdx !== undefined
+        ? targetWordIdx
+        : this.activeMergedWordIndex >= 0
+          ? this.activeMergedWordIndex
+          : Math.max(0, this.state.wordIndex)
+    );
+    const unitId = this.activeUnitId || this.state.paragraphId;
+    const text = this.activeParagraphText;
+
+    this.clearRateDebounce();
+    this.stopNativeCapacitorTts();
+
+    if (this.state.isPaused) {
+      this.state.isUpdatingRate = false;
+      this.emit();
+      return;
+    }
+
+    const runRestart = () => {
+      if (!this.state.isPlaying || this.state.isPaused) return;
+      const nextSession = ++this.sessionCounter;
+      void this.speakWithNativeCapacitorTts(
+        unitId,
+        text,
+        this.state.rate,
+        this.state.lang,
+        this.state.voice,
+        nextSession,
+        startIdx
+      );
+    };
+
+    if (debounceMs > 0) {
+      this.rateDebounceTimer = setTimeout(() => {
+        this.rateDebounceTimer = null;
+        runRestart();
+      }, debounceMs);
+      this.emit();
+    } else {
+      runRestart();
+    }
+  }
+
   private stopBrowserSpeechFallback() {
     if (this.activeBrowserFallback) {
       const fb = this.activeBrowserFallback;
@@ -2697,6 +3171,11 @@ export class NeuralTTSEngine {
 
     if (!hasBrowserSpeech) {
       this.consecutiveFailureCount++;
+      if (this.consecutiveFailureCount === 1) {
+        this.reportSpeechError(
+          'Voice server is unreachable and local browser speech is unavailable.'
+        );
+      }
       const doneCb = this.onParagraphFinished;
       if (doneCb && this.consecutiveFailureCount < 5) {
         setTimeout(() => {
@@ -2855,15 +3334,19 @@ export class NeuralTTSEngine {
         if (hadError && errorCode === 'not-allowed') {
           this.stopBrowserSpeechFallback();
           this.state.isPaused = true;
-          this.emit();
+          this.reportSpeechError(
+            'Audio playback was blocked by the browser. Tap Play to resume.'
+          );
           return;
         }
         if (hadError && !startedAnySpeech && Date.now() - chunkStartTime < 250) {
           this.consecutiveFailureCount++;
-          if (this.consecutiveFailureCount >= 5) {
+          if (this.consecutiveFailureCount >= 3) {
             this.stopBrowserSpeechFallback();
             this.state.isPaused = true;
-            this.emit();
+            this.reportSpeechError(
+              'Read-aloud voice failed to start. Check device audio or voice settings.'
+            );
             return;
           }
         }
@@ -2974,8 +3457,11 @@ export class NeuralTTSEngine {
     segments?: SpeechSegment[],
     suppressTrailingBreath: boolean = false
   ) {
-    this.probeHardwareAudioLatency();
-    this.primePersistentAudioForGesture();
+    const useNativeDeviceTts = shouldUseNativeDeviceTts();
+    if (!useNativeDeviceTts) {
+      this.probeHardwareAudioLatency();
+      this.primePersistentAudioForGesture();
+    }
 
     const clampedRate =
       Math.round(Math.max(0.5, Math.min(2.0, rate)) * 100) / 100;
@@ -3035,12 +3521,14 @@ export class NeuralTTSEngine {
         : 0;
 
     const initialVisual = this.resolveVisualWordPosition(clampedStartIdx);
-    const alreadyCached = this.synthesisCache.get(cacheKey);
+    const alreadyCached = useNativeDeviceTts
+      ? undefined
+      : this.synthesisCache.get(cacheKey);
 
     this.state = {
       isPlaying: true,
       isPaused: false,
-      isSynthesizing: !alreadyCached,
+      isSynthesizing: !useNativeDeviceTts && !alreadyCached,
       isUpdatingRate: false,
       paragraphId: initialVisual.paragraphId,
       // Wait for real audio playback before lighting up the active word marker!
@@ -3055,8 +3543,24 @@ export class NeuralTTSEngine {
       lang: safeLang,
       voice,
       skipCitations: this.state.skipCitations,
+      lastError: null,
     };
     this.clearAllDomHighlights();
+
+    // Native APK without a configured external TTS server: speak directly on device
+    // using `@capacitor-community/text-to-speech` without hitting `/synthesize`.
+    if (useNativeDeviceTts) {
+      void this.speakWithNativeCapacitorTts(
+        paragraphId,
+        text,
+        clampedRate,
+        safeLang,
+        voice,
+        currentSession,
+        clampedStartIdx
+      );
+      return;
+    }
 
     // Track desired start index in case user clicks another word while synthesizing
     let pendingTargetWordIdx = clampedStartIdx;
@@ -3142,11 +3646,29 @@ export class NeuralTTSEngine {
 
       if (!entry) {
         console.warn(
-          'Neural TTS server unreachable after retries; continuing seamlessly with local browser voice for this paragraph:',
+          'Neural TTS server unreachable after retries; switching to local voice for this paragraph:',
           lastErr
         );
         if (this.state.paragraphId === paragraphId && this.state.wordIndex >= 0) {
           pendingTargetWordIdx = this.state.wordIndex;
+        }
+        if (isCapacitorNativePlatform()) {
+          if (!this.hasNotifiedNativeFallback) {
+            this.hasNotifiedNativeFallback = true;
+            this.reportSpeechError(
+              'Voice server unreachable — using device voice.'
+            );
+          }
+          void this.speakWithNativeCapacitorTts(
+            paragraphId,
+            text,
+            clampedRate,
+            safeLang,
+            voice,
+            currentSession,
+            pendingTargetWordIdx
+          );
+          return;
         }
         this.speakWithBrowserSpeechFallback(
           paragraphId,
@@ -3171,6 +3693,7 @@ export class NeuralTTSEngine {
       }
 
       this.consecutiveFailureCount = 0;
+      this.hasNotifiedNativeFallback = false;
       this.state.isSynthesizing = false;
       this.attachAndPlayAudio(
         entry,
@@ -3187,6 +3710,24 @@ export class NeuralTTSEngine {
         return;
       }
       console.error('Unexpected neural TTS error, using local fallback:', err);
+      if (isCapacitorNativePlatform()) {
+        if (!this.hasNotifiedNativeFallback) {
+          this.hasNotifiedNativeFallback = true;
+          this.reportSpeechError(
+            'Voice server unreachable — using device voice.'
+          );
+        }
+        void this.speakWithNativeCapacitorTts(
+          paragraphId,
+          text,
+          clampedRate,
+          safeLang,
+          voice,
+          currentSession,
+          pendingTargetWordIdx
+        );
+        return;
+      }
       this.speakWithBrowserSpeechFallback(
         paragraphId,
         text,
@@ -3201,6 +3742,9 @@ export class NeuralTTSEngine {
   public pause() {
     if (!this.state.isPlaying || this.state.isPaused) return;
     this.stopAnimationFrame();
+    if (this.activeNativeSpeech) {
+      this.stopNativeCapacitorTts();
+    }
     if (this.audioElement && !this.audioElement.paused) {
       this.audioElement.pause();
     }
@@ -3225,7 +3769,28 @@ export class NeuralTTSEngine {
       }
     }
     this.emit();
-    if (this.activeBrowserFallback) {
+    if (
+      this.activeEngine === 'native' &&
+      this.state.paragraphId &&
+      this.activeParagraphText
+    ) {
+      const resumeIdx = Math.max(
+        0,
+        this.activeMergedWordIndex >= 0
+          ? this.activeMergedWordIndex
+          : Math.max(0, this.state.wordIndex)
+      );
+      const nextSession = ++this.sessionCounter;
+      void this.speakWithNativeCapacitorTts(
+        this.activeUnitId || this.state.paragraphId,
+        this.activeParagraphText,
+        this.state.rate,
+        this.state.lang,
+        this.state.voice,
+        nextSession,
+        resumeIdx
+      );
+    } else if (this.activeBrowserFallback) {
       this.activeBrowserFallback.resume();
     } else if (this.audioElement) {
       this.audioElement.muted = false;
@@ -3260,6 +3825,7 @@ export class NeuralTTSEngine {
       this.foregroundAbortController.abort();
       this.foregroundAbortController = null;
     }
+    this.stopNativeCapacitorTts();
     this.stopBrowserSpeechFallback();
     this.detachAudioListeners();
     this.clearRateDebounce();
@@ -3288,6 +3854,7 @@ export class NeuralTTSEngine {
     if (clearCallback) {
       this.audioLeveler.resetToUnity();
       this.consecutiveFailureCount = 0;
+      this.hasNotifiedNativeFallback = false;
       this.onParagraphFinished = null;
       this.cancelPendingPrefetch();
       this.cancelClientPrewarmPull();
@@ -3346,12 +3913,16 @@ export class NeuralTTSEngine {
       } catch {}
     }
 
-    // 2. Seamlessly re-synthesize at native neural prosody for the new speed and hot-swap mid-word
+    // 2. Seamlessly apply the new speed on native device TTS or re-synthesize on neural server
     if (
       this.state.isPlaying &&
       this.state.paragraphId &&
       this.activeParagraphText
     ) {
+      if (this.isUsingNativeSpeechEngine()) {
+        this.restartNativeSpeechFromCurrentPosition(undefined, 140);
+        return;
+      }
       this.clearRateDebounce();
       const updateId = ++this.rateUpdateCounter;
       const activeSession = this.sessionCounter;
@@ -3476,6 +4047,18 @@ export class NeuralTTSEngine {
       this.applyDomHighlight(visual.paragraphId, visual.wordIndex);
     }
 
+    if (this.isUsingNativeSpeechEngine() && this.state.isPlaying) {
+      if (autoResume && this.state.isPaused) {
+        this.state.isPaused = false;
+      }
+      if (!this.state.isPaused) {
+        this.restartNativeSpeechFromCurrentPosition(spokenIdx, 0);
+        return;
+      }
+      this.emit();
+      return;
+    }
+
     if (this.audioElement) {
       if (Number.isFinite(targetWord.start) && targetWord.start >= 0) {
         try {
@@ -3540,6 +4123,10 @@ export class NeuralTTSEngine {
   }
 
   private hotSwapActiveVoice(newVoice: SupportedNeuralVoice) {
+    if (this.isUsingNativeSpeechEngine()) {
+      this.restartNativeSpeechFromCurrentPosition(undefined, 0);
+      return;
+    }
     this.clearRateDebounce();
     const updateId = ++this.rateUpdateCounter;
     const activeSession = this.sessionCounter;
@@ -3636,6 +4223,10 @@ export class NeuralTTSEngine {
       this.state.paragraphId &&
       this.activeParagraphText
     ) {
+      if (this.isUsingNativeSpeechEngine()) {
+        this.restartNativeSpeechFromCurrentPosition(undefined, 0);
+        return;
+      }
       this.clearRateDebounce();
       const updateId = ++this.rateUpdateCounter;
       const activeSession = this.sessionCounter;
