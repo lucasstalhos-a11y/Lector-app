@@ -32,6 +32,133 @@ export type { RawPdfTextItem, PdfExtractionOptions };
 // Configure local PDF.js worker via Vite ?url import
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+/**
+ * Resolves a trailing-slash URL for locally bundled PDF.js v6 resources
+ * (WASM JBIG2/OpenJPEG/QCMS decoders, CMaps, standard fonts, ICC profiles).
+ * Using an absolute origin URL ensures PDF.js Web Workers resolve assets reliably
+ * across web, PWA, iframe, and Capacitor WebView environments.
+ */
+export function resolvePdfjsAssetUrl(subpath: string): string {
+  const clean = subpath.replace(/^\/+/, '');
+  const normalized = clean.endsWith('/') ? clean : `${clean}/`;
+  const rel = `/pdfjs/${normalized}`;
+  if (
+    typeof window !== 'undefined' &&
+    window.location &&
+    window.location.origin &&
+    window.location.origin !== 'null'
+  ) {
+    try {
+      return new URL(rel, window.location.origin).href;
+    } catch {
+      return rel;
+    }
+  }
+  return rel;
+}
+
+/**
+ * Builds standard PDF.js v6 document-loading parameters with all bundled
+ * decoders, CMap tables, ICC profiles, and standard fonts enabled so JBIG2,
+ * JPEG2000, CMYK/ICC, and CID/Type0 pages never render blank or lose glyphs.
+ */
+export function buildPdfDocumentParams(
+  data: ArrayBuffer | Uint8Array
+): Parameters<typeof pdfjsLib.getDocument>[0] {
+  return {
+    data,
+    cMapUrl: resolvePdfjsAssetUrl('cmaps/'),
+    cMapPacked: true,
+    standardFontDataUrl: resolvePdfjsAssetUrl('standard_fonts/'),
+    wasmUrl: resolvePdfjsAssetUrl('wasm/'),
+    iccUrl: resolvePdfjsAssetUrl('iccs/'),
+    useSystemFonts: true,
+  };
+}
+
+/**
+ * Safely merges visible FreeText / form-field annotations into raw PDF.js text items
+ * when a PDF stores callouts, footnotes, or inserted prose inside annotations rather
+ * than the primary page content stream.
+ */
+async function collectPageTextItemsWithAnnotations(
+  page: pdfjsLib.PDFPageProxy,
+  textContent: { items: unknown[] }
+): Promise<RawPdfTextItem[]> {
+  const baseItems = (textContent.items as RawPdfTextItem[]) || [];
+  try {
+    const annotations = await page.getAnnotations({ intent: 'display' });
+    if (!Array.isArray(annotations) || annotations.length === 0) {
+      return baseItems;
+    }
+
+    const existingTextNorm = baseItems
+      .map((it) => (typeof it?.str === 'string' ? it.str : ''))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+    const extraItems: RawPdfTextItem[] = [];
+    for (const ann of annotations as Array<Record<string, unknown>>) {
+      if (!ann || typeof ann !== 'object') continue;
+      const subtype = String(ann.subtype || '');
+      const isFreeText = subtype === 'FreeText';
+      const isTextWidget = subtype === 'Widget' && ann.fieldType === 'Tx';
+      if (!isFreeText && !isTextWidget) continue;
+
+      const rawText =
+        (typeof (ann.contentsObj as { str?: unknown } | undefined)?.str ===
+          'string'
+          ? String((ann.contentsObj as { str: string }).str)
+          : '') ||
+        (typeof ann.contents === 'string' ? ann.contents : '') ||
+        (typeof ann.fieldValue === 'string' ? ann.fieldValue : '');
+      const cleaned = rawText.replace(/\r\n?/g, '\n').trim();
+      if (!cleaned) continue;
+
+      const normCheck = cleaned.replace(/\s+/g, ' ').toLowerCase();
+      if (normCheck.length >= 4 && existingTextNorm.includes(normCheck)) {
+        continue;
+      }
+
+      const rect = Array.isArray(ann.rect) ? (ann.rect as number[]) : null;
+      if (!rect || rect.length !== 4) continue;
+      const x1 = Math.min(rect[0], rect[2]);
+      const y1 = Math.min(rect[1], rect[3]);
+      const x2 = Math.max(rect[0], rect[2]);
+      const y2 = Math.max(rect[1], rect[3]);
+      const rectW = Math.max(12, x2 - x1);
+      const rectH = Math.max(10, y2 - y1);
+
+      const lines = cleaned
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const fontSize = Math.max(
+        7,
+        Math.min(18, (rectH / Math.max(1, lines.length)) * 0.72)
+      );
+      const lineStep = rectH / Math.max(1, lines.length);
+
+      for (let li = 0; li < lines.length; li++) {
+        const lineY = y2 - lineStep * (li + 0.78);
+        extraItems.push({
+          str: lines[li],
+          transform: [fontSize, 0, 0, fontSize, x1, lineY],
+          width: Math.min(rectW, Math.max(fontSize, lines[li].length * fontSize * 0.48)),
+          height: fontSize,
+          fontName: 'Helvetica',
+        });
+      }
+    }
+
+    return extraItems.length > 0 ? [...baseItems, ...extraItems] : baseItems;
+  } catch {
+    return baseItems;
+  }
+}
+
 // Cache parsed PDFDocumentProxy instances so page canvases render smoothly across scrolls & zoom
 const MAX_PDF_PROXY_CACHE = 8;
 const pdfProxyCache = new Map<string, pdfjsLib.PDFDocumentProxy>();
@@ -84,7 +211,7 @@ export async function getPdfProxyForDocument(
         memoryPdfBinaryCache.set(docId, dbBuf);
       }
 
-      const task = pdfjsLib.getDocument({ data: dbBuf.slice(0) });
+      const task = pdfjsLib.getDocument(buildPdfDocumentParams(dbBuf.slice(0)));
       const proxy = await task.promise;
 
       if (pdfProxyCache.size >= MAX_PDF_PROXY_CACHE) {
@@ -266,7 +393,7 @@ export async function parseUploadedPdfFile(file: File): Promise<StudyDocument> {
   const arrayBuffer = await file.arrayBuffer();
   const cachedCopy = arrayBuffer.slice(0);
 
-  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+  const loadingTask = pdfjsLib.getDocument(buildPdfDocumentParams(arrayBuffer));
   let pdf: pdfjsLib.PDFDocumentProxy | null = null;
 
   try {
@@ -312,13 +439,17 @@ export async function parseUploadedPdfFile(file: File): Promise<StudyDocument> {
       try {
         const viewport = page.getViewport({ scale: 1.0 });
         const textContent = await page.getTextContent();
+        const combinedItems = await collectPageTextItemsWithAnnotations(
+          page,
+          textContent
+        );
         const {
           paragraphs: extractedParagraphs,
           totalCharCount,
           pageWidth,
           pageHeight,
         } = extractStructuredParagraphsFromItems(
-          textContent.items as RawPdfTextItem[],
+          combinedItems,
           docId,
           i,
           {
@@ -344,6 +475,8 @@ export async function parseUploadedPdfFile(file: File): Promise<StudyDocument> {
             ocrCanvas.height = ocrViewport.height;
             const ocrCtx = ocrCanvas.getContext('2d');
             if (ocrCtx) {
+              ocrCtx.fillStyle = '#FFFFFF';
+              ocrCtx.fillRect(0, 0, ocrCanvas.width, ocrCanvas.height);
               await page.render({
                 canvasContext: ocrCtx,
                 viewport: ocrViewport,
@@ -351,20 +484,14 @@ export async function parseUploadedPdfFile(file: File): Promise<StudyDocument> {
               } as Parameters<typeof page.render>[0]).promise;
               pageImageDataUrl = ocrCanvas.toDataURL('image/jpeg', 0.82);
             }
+            ocrCanvas.width = 0;
+            ocrCanvas.height = 0;
           } catch {
             // Ignore canvas error in headless environment
           }
         }
 
-        const paragraphs: StudyParagraph[] =
-          extractedParagraphs.length > 0
-            ? extractedParagraphs
-            : [
-                {
-                  id: `${docId}-p${i}-1`,
-                  text: 'This PDF page contains a scanned image or figure without an embedded text layer. Click "OCR Page" above to extract text with Gemini Vision.',
-                },
-              ];
+        const paragraphs: StudyParagraph[] = extractedParagraphs;
 
         const firstHeading = paragraphs.find(
           (p) => p.isHeading && !p.isPageNumber
@@ -377,7 +504,8 @@ export async function parseUploadedPdfFile(file: File): Promise<StudyDocument> {
           paragraphs,
           pageWidth,
           pageHeight,
-          hasExactLayout: extractedParagraphs.length > 0,
+          hasExactLayout:
+            extractedParagraphs.length > 0 || (pageWidth > 0 && pageHeight > 0),
           hasScannedDiagram: isScannedOrDiagramPage,
           pageImageDataUrl,
         });
@@ -505,7 +633,9 @@ export async function reextractStoredPdfLayout(
     memoryPdfBinaryCache.get(doc.id) || (await getPdfBinaryFromDb(doc.id));
   if (!pdfBuffer) return null;
 
-  const loadingTask = pdfjsLib.getDocument({ data: pdfBuffer.slice(0) });
+  const loadingTask = pdfjsLib.getDocument(
+    buildPdfDocumentParams(pdfBuffer.slice(0))
+  );
   let pdf: pdfjsLib.PDFDocumentProxy | null = null;
 
   try {
@@ -524,13 +654,17 @@ export async function reextractStoredPdfLayout(
       try {
         const viewport = page.getViewport({ scale: 1.0 });
         const textContent = await page.getTextContent();
+        const combinedItems = await collectPageTextItemsWithAnnotations(
+          page,
+          textContent
+        );
         const {
           paragraphs: extractedParagraphs,
           totalCharCount,
           pageWidth,
           pageHeight,
         } = extractStructuredParagraphsFromItems(
-          textContent.items as RawPdfTextItem[],
+          combinedItems,
           doc.id,
           i,
           {
@@ -546,17 +680,20 @@ export async function reextractStoredPdfLayout(
         );
 
         const isScannedOrDiagramPage = totalCharCount < 40;
+        const prevRealParagraphs = (prevPage?.paragraphs || []).filter(
+          (p) =>
+            !p.text
+              .toLowerCase()
+              .startsWith(
+                'this pdf page contains a scanned image or figure without an embedded text layer'
+              )
+        );
         const paragraphs: StudyParagraph[] =
           extractedParagraphs.length > 0
             ? extractedParagraphs
-            : prevPage?.paragraphs?.length
-              ? prevPage.paragraphs
-              : [
-                  {
-                    id: `${doc.id}-p${i}-1`,
-                    text: 'This PDF page contains a scanned image or figure without an embedded text layer. Click "OCR Page" above to extract text with Gemini Vision.',
-                  },
-                ];
+            : prevPage?.isOcrScanned && prevRealParagraphs.length > 0
+              ? prevRealParagraphs
+              : [];
 
         const firstHeading = paragraphs.find(
           (p) => p.isHeading && !p.isPageNumber
@@ -569,11 +706,12 @@ export async function reextractStoredPdfLayout(
           paragraphs,
           pageWidth,
           pageHeight,
-          hasExactLayout: extractedParagraphs.length > 0,
+          hasExactLayout:
+            paragraphs.length > 0 || (pageWidth > 0 && pageHeight > 0),
           hasScannedDiagram: isScannedOrDiagramPage,
           pageImageDataUrl: prevPage?.pageImageDataUrl,
           ocrText: prevPage?.ocrText,
-          isOcrScanned: prevPage?.isOcrScanned,
+          isOcrScanned: false,
           diagramCaption: prevPage?.diagramCaption,
         });
       } finally {

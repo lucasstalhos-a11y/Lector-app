@@ -26,6 +26,8 @@ interface WordDefinitionSidebarProps {
   docLang?: string;
   readerTheme?: ReaderTheme;
   dockInline?: boolean;
+  anchorRightPx?: number;
+  isHoverPreview?: boolean;
   onClose: () => void;
   onPlayFromWord: (paragraphId: string, wordIdx: number) => void;
 }
@@ -255,11 +257,15 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   docLang,
   readerTheme = 'light',
   dockInline,
+  anchorRightPx,
+  isHoverPreview = false,
   onClose,
   onPlayFromWord,
 }) => {
   const env = useEnvironment();
-  const shouldDockInline = dockInline ?? env.layout.canDockWordSidebarInline;
+  const shouldDockInline = isHoverPreview
+    ? false
+    : (dockInline ?? false);
   const docLangPrefix = docLang ? docLang.slice(0, 2).toLowerCase() : undefined;
   const docLangHint: SupportedWordLang | undefined =
     docLangPrefix === 'sv' ||
@@ -496,29 +502,40 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   const bottomClearancePx = env.layout.footerHeightPx + (isCompactLandscape ? 14 : 24);
   const topClearancePx = env.layout.headerHeightPx + (isCompactLandscape ? 14 : 22);
 
+  const resolvedRightPx =
+    typeof anchorRightPx === 'number' && Number.isFinite(anchorRightPx)
+      ? Math.max(12, Math.round(anchorRightPx))
+      : 16;
+
   const asidePositionClass = shouldDockInline
     ? 'static z-auto w-[370px] 2xl:w-[410px] shrink-0 sticky self-start rounded-xl shadow-lg'
     : isCompactLandscape
       ? 'fixed z-40 w-[330px] max-w-[54vw] rounded-2xl shadow-2xl'
       : env.isPhone
         ? 'fixed inset-x-3 z-40 rounded-2xl shadow-2xl'
-        : 'fixed right-4 z-40 w-[400px] max-w-[calc(100vw-2rem)] rounded-2xl shadow-2xl';
+        : 'fixed z-40 w-[370px] 2xl:w-[410px] max-w-[calc(100vw-2rem)] rounded-xl shadow-lg';
 
   const asideInlineStyle: React.CSSProperties = shouldDockInline
     ? {
-        top: `calc(env(safe-area-inset-top, 0px) + ${topClearancePx}px)`,
-        maxHeight: `calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - ${topClearancePx + bottomClearancePx}px)`,
+        top: `calc(var(--sat) + ${topClearancePx}px)`,
+        maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
       }
     : isCompactLandscape
       ? {
-          top: `calc(env(safe-area-inset-top, 0px) + ${topClearancePx}px)`,
-          right: 'calc(env(safe-area-inset-right, 0px) + 0.75rem)',
-          maxHeight: `calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - ${topClearancePx + bottomClearancePx}px)`,
+          top: `calc(var(--sat) + ${topClearancePx}px)`,
+          right: 'calc(var(--sar) + 0.75rem)',
+          maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
         }
-      : {
-          bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomClearancePx}px)`,
-          maxHeight: `calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - ${topClearancePx + bottomClearancePx}px)`,
-        };
+      : env.isPhone
+        ? {
+            bottom: `calc(var(--sab) + ${bottomClearancePx}px)`,
+            maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
+          }
+        : {
+            top: `calc(var(--sat) + ${topClearancePx}px)`,
+            right: `calc(var(--sar) + ${resolvedRightPx}px)`,
+            maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
+          };
 
   const sidebarThemeClass =
     readerTheme === 'sepia'
@@ -528,8 +545,11 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   return (
     <aside
       aria-label={labels.asideAria}
+      data-hover-preview={isHoverPreview ? 'true' : undefined}
       style={asideInlineStyle}
-      className={`${asidePositionClass} ${sidebarThemeClass} flex flex-col border overflow-hidden font-sans transition-all animate-in fade-in duration-150`}
+      className={`${asidePositionClass} ${sidebarThemeClass} ${
+        isHoverPreview ? 'pointer-events-none select-none' : ''
+      } flex flex-col border overflow-hidden font-sans lector-sidebar-enter`}
     >
       {/* Clean, understated word header */}
       <div

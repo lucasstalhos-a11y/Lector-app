@@ -2391,3 +2391,860 @@ test('TTS Multi-Segment Cross-Page Highlight & Seek: maps merged token indices b
     globalThis.fetch = originalFetch;
   }
 });
+
+test('PDF.js v6 Bundled Decoders & Blank-Page Detection: verifies local WASM/CMap/ICC/font assets and blank-canvas pixel detector', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { areRgbaPixelsVisuallyBlank } = await import('../src/services/localOcr.ts');
+
+  const publicPdfjs = path.resolve(process.cwd(), 'public', 'pdfjs');
+  assert.ok(
+    fs.existsSync(path.join(publicPdfjs, 'wasm', 'jbig2.wasm')),
+    'jbig2.wasm must be bundled in public/pdfjs/wasm/'
+  );
+  assert.ok(
+    fs.existsSync(path.join(publicPdfjs, 'wasm', 'openjpeg.wasm')),
+    'openjpeg.wasm must be bundled in public/pdfjs/wasm/'
+  );
+  assert.ok(
+    fs.existsSync(path.join(publicPdfjs, 'wasm', 'qcms_bg.wasm')),
+    'qcms_bg.wasm must be bundled in public/pdfjs/wasm/'
+  );
+  assert.ok(
+    fs.existsSync(path.join(publicPdfjs, 'cmaps')),
+    'cmaps/ directory must be bundled in public/pdfjs/'
+  );
+  assert.ok(
+    fs.existsSync(path.join(publicPdfjs, 'standard_fonts')),
+    'standard_fonts/ directory must be bundled in public/pdfjs/'
+  );
+  assert.ok(
+    fs.existsSync(path.join(publicPdfjs, 'iccs')),
+    'iccs/ directory must be bundled in public/pdfjs/'
+  );
+
+  // Solid white RGBA buffer -> detected as visually blank
+  const allWhite = new Uint8ClampedArray(16 * 4).fill(255);
+  assert.equal(areRgbaPixelsVisuallyBlank(allWhite), true);
+
+  // Single dark ink pixel among white pixels -> NOT blank
+  const withInk = new Uint8ClampedArray(16 * 4).fill(255);
+  withInk[8 * 4] = 30;
+  withInk[8 * 4 + 1] = 30;
+  withInk[8 * 4 + 2] = 30;
+  assert.equal(areRgbaPixelsVisuallyBlank(withInk), false);
+});
+
+test('PDF Missing-Text Fixes: preserves rotated text, merges combining Spanish accents, guards Spanish prose & multi-line margins, and deduplicates local OCR recovery', async () => {
+  const {
+    CURRENT_PDF_LAYOUT_VERSION,
+    extractStructuredParagraphsFromItems,
+    matchesPageNumberText,
+  } = await import('../src/services/pdfLayout.ts');
+  const { isAcademicCitationSegment } = await import('../src/services/ttsEngine.ts');
+  const { detectRepeatedRunningMarginTexts } = await import(
+    '../src/services/ttsReadingFlow.ts'
+  );
+  const { mergeOcrWordsWithExistingLayout } = await import(
+    '../src/services/localOcr.ts'
+  );
+
+  assert.ok(
+    CURRENT_PDF_LAYOUT_VERSION >= 4,
+    'Layout version must advance so existing IndexedDB PDFs auto-reextract'
+  );
+
+  // 1. Rotated body text must NOT be wiped out just because one horizontal page number exists
+  const rotatedPageItems = [
+    { str: '12', transform: [10, 0, 0, 10, 520, 40], width: 14, height: 10 },
+    { str: 'De los cerros altos del sur', transform: [0, 12, -12, 0, 200, 600], width: 160, height: 12 },
+    { str: 'el de Luvina es el más alto', transform: [0, 12, -12, 0, 220, 580], width: 160, height: 12 },
+  ];
+  const rotatedRes = extractStructuredParagraphsFromItems(
+    rotatedPageItems,
+    'doc-rot',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  const rotatedJoined = rotatedRes.paragraphs.map((p) => p.text).join(' ');
+  assert.ok(
+    rotatedJoined.includes('Luvina'),
+    `Expected rotated body text to be preserved, got: "${rotatedJoined}"`
+  );
+
+  // 2. Detached combining diacritics merge cleanly into NFC Spanish words
+  const accentItems = [
+    { str: 'ma', transform: [12, 0, 0, 12, 72, 700], width: 18, height: 12 },
+    { str: '\u0301', transform: [12, 0, 0, 12, 84, 700], width: 4, height: 12 },
+    { str: 's', transform: [12, 0, 0, 12, 90, 700], width: 6, height: 12 },
+    { str: ' alla', transform: [12, 0, 0, 12, 100, 700], width: 26, height: 12 },
+    { str: '\u0301', transform: [12, 0, 0, 12, 122, 700], width: 4, height: 12 },
+  ];
+  const accentRes = extractStructuredParagraphsFromItems(
+    accentItems,
+    'doc-acc',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  assert.equal(accentRes.paragraphs[0]?.text, 'más allá');
+
+  // 3. Spanish punctuated "vi," / "¿vi?" must not match as Roman page numbers, and Spanish prose parens are never citations
+  assert.equal(matchesPageNumberText('vi,'), false);
+  assert.equal(matchesPageNumberText('¿vi?'), false);
+  assert.equal(
+    isAcademicCitationSegment('(allá arriba en el cerro donde el viento sopla fuerte)'),
+    false
+  );
+
+  // 4. Multi-line paragraphs near top/bottom (hPct > 5.5) must never be misclassified as running margin headers/footers
+  const tallFooterPages = [1, 2, 3].map((pageNumber) => ({
+    pageNumber,
+    title: '',
+    paragraphs: [
+      {
+        id: `tall-p-${pageNumber}`,
+        text: 'Repeated refrain line spanning two lines at the bottom of the page.',
+        layout: {
+          xPct: 10,
+          yPct: 82,
+          wPct: 80,
+          hPct: 8.5,
+          fontSizePt: 11,
+          lineHeightRatio: 1.3,
+          align: 'left' as const,
+          fontCategory: 'serif' as const,
+          isBold: false,
+          isItalic: false,
+          wordBoxes: [],
+        },
+      },
+    ],
+  }));
+  const repeatedTall = detectRepeatedRunningMarginTexts(tallFooterPages);
+  assert.equal(repeatedTall.size, 0);
+
+  // 5. Local OCR merger preserves native PDF words without duplicating them and recovers missing regions in reading order
+  const nativeOnly = extractStructuredParagraphsFromItems(
+    [
+      {
+        str: 'De los cerros altos del sur.',
+        transform: [12, 0, 0, 12, 72, 720],
+        width: 220,
+        height: 12,
+      },
+    ],
+    'doc-luvina',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  const ocrRecovered = mergeOcrWordsWithExistingLayout(
+    [
+      // Overlapping duplicate of native word -> should be ignored
+      { text: 'cerros', x: 115, yTop: 112, w: 36, h: 13, confidence: 92 },
+      // Missing paragraph below native text -> should be recovered!
+      { text: 'San', x: 72, yTop: 220, w: 24, h: 13, confidence: 95 },
+      { text: 'Juan', x: 102, yTop: 220, w: 30, h: 13, confidence: 94 },
+      { text: 'Luvina.', x: 138, yTop: 220, w: 46, h: 13, confidence: 93 },
+    ],
+    nativeOnly.paragraphs,
+    595,
+    842,
+    'doc-luvina',
+    1
+  );
+  assert.equal(ocrRecovered.addedWordCount, 3);
+  const mergedText = ocrRecovered.paragraphs.map((p) => p.text).join(' ');
+  assert.ok(mergedText.includes('De los cerros altos del sur.'));
+  assert.ok(mergedText.includes('San Juan Luvina.'));
+  assert.equal(
+    (mergedText.match(/cerros/g) || []).length,
+    1,
+    'Native words overlapped by OCR must not be duplicated'
+  );
+});
+
+test('Context-Aware Auto-OCR & High-Recall Word Extraction (v5): merges spacing accents, deduplicates fake-bold overprints, preserves 1:1 wordBoxes, detects uncovered ink, and repairs garbled glyphs', async () => {
+  const {
+    CURRENT_PDF_LAYOUT_VERSION,
+    extractStructuredParagraphsFromItems,
+    isGarbledPdfToken,
+    isParagraphCornerPageNumber,
+  } = await import('../src/services/pdfLayout.ts');
+  const {
+    detectUncoveredTextInkInRgba,
+    hasGarbledPdfText,
+    mergeOcrWordsWithExistingLayout,
+  } = await import('../src/services/localOcr.ts');
+
+  assert.ok(
+    CURRENT_PDF_LAYOUT_VERSION >= 5,
+    'Layout version must advance to >= 5 so stored IndexedDB PDFs auto-reextract'
+  );
+
+  // 1. Garbled token detection flags broken CMap / PUA / cid glyphs while passing normal multilingual words
+  assert.equal(isGarbledPdfToken('Luvin\uFFFD'), true);
+  assert.equal(isGarbledPdfToken('\uE012pueblo'), true);
+  assert.equal(isGarbledPdfToken('(cid:42)'), true);
+  assert.equal(isGarbledPdfToken('Luvina'), false);
+  assert.equal(isGarbledPdfToken('corazón'), false);
+  assert.equal(isGarbledPdfToken('förändring'), false);
+
+  // 2. Legacy Type1 spacing accents merge cleanly in BOTH base+accent and accent+base orders,
+  // fake-bold overprinted duplicates collapse to 1 word, and justified wide spaces stay joined.
+  const complexItems = [
+    // Accent-before-base: "´" + "el" -> "él"
+    { str: '´', transform: [12, 0, 0, 12, 72, 720], width: 3, height: 12 },
+    { str: 'el', transform: [12, 0, 0, 12, 74, 720], width: 12, height: 12 },
+    // Fake-bold double-printed word at near-identical coordinates -> must collapse to 1 copy
+    { str: 'dijo', transform: [12, 0, 0, 12, 92, 720], width: 22, height: 12 },
+    { str: 'dijo', transform: [12, 0, 0, 12, 92.3, 720.1], width: 22, height: 12 },
+    // Base-before-spacing-accent: "ma" + "´" + "s" -> "más"
+    { str: 'ma', transform: [12, 0, 0, 12, 120, 720], width: 18, height: 12 },
+    { str: '´', transform: [12, 0, 0, 12, 134, 720], width: 3, height: 12 },
+    { str: 's', transform: [12, 0, 0, 12, 138, 720], width: 6, height: 12 },
+    // Justified wide gap (20pt at 12pt font = 1.67x fontH) must stay in the same paragraph!
+    { str: 'tarde', transform: [12, 0, 0, 12, 164, 720], width: 30, height: 12 },
+  ];
+  const complexRes = extractStructuredParagraphsFromItems(
+    complexItems,
+    'doc-v5-accent',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  assert.equal(complexRes.paragraphs.length, 1);
+  assert.equal(complexRes.paragraphs[0].text, 'él dijo más tarde');
+  assert.equal(
+    complexRes.paragraphs[0].layout?.wordBoxes?.length,
+    tokenizeParagraphWords(complexRes.paragraphs[0].text).length,
+    'wordBoxes must match tokenized words strictly 1-to-1'
+  );
+
+  // 3. Spanish short word "vi" near bottom body margin (yPct=86) must NOT be misclassified as Roman page number
+  assert.equal(
+    isParagraphCornerPageNumber({
+      text: 'vi',
+      layout: {
+        xPct: 12,
+        yPct: 86,
+        wPct: 4,
+        hPct: 1.8,
+        fontSizePt: 11,
+        lineHeightRatio: 1.25,
+        align: 'left',
+        fontCategory: 'serif',
+        isBold: false,
+        isItalic: false,
+        wordBoxes: [],
+      },
+    }),
+    false
+  );
+
+  // 4. Uncovered printed text ink detector: distinguishes printed letter strokes from blank paper & flat bars
+  const w = 120;
+  const h = 80;
+  const blankBuf = new Uint8ClampedArray(w * h * 4).fill(255);
+  assert.equal(detectUncoveredTextInkInRgba(blankBuf, w, h).hasUncoveredTextInk, false);
+
+  // Flat solid black border/bar has only 2 transitions per row -> NOT printed text
+  const flatBarBuf = new Uint8ClampedArray(w * h * 4).fill(255);
+  for (let y = 30; y < 35; y++) {
+    for (let x = 20; x < 70; x++) {
+      const idx = (y * w + x) * 4;
+      flatBarBuf[idx] = 20;
+      flatBarBuf[idx + 1] = 20;
+      flatBarBuf[idx + 2] = 20;
+    }
+  }
+  assert.equal(detectUncoveredTextInkInRgba(flatBarBuf, w, h).hasUncoveredTextInk, false);
+
+  // Synthetic printed text line with alternating dark letter stems & white gaps -> DETECTED!
+  const textLineBuf = new Uint8ClampedArray(w * h * 4).fill(255);
+  for (let y = 30; y < 34; y++) {
+    for (let x = 20; x < 64; x++) {
+      if ((x - 20) % 4 < 2) {
+        const idx = (y * w + x) * 4;
+        textLineBuf[idx] = 25;
+        textLineBuf[idx + 1] = 25;
+        textLineBuf[idx + 2] = 25;
+      }
+    }
+  }
+  const inkCheck = detectUncoveredTextInkInRgba(textLineBuf, w, h);
+  assert.equal(inkCheck.hasUncoveredTextInk, true);
+  assert.ok(inkCheck.uncoveredTextRows >= 3);
+
+  // 5. High-recall OCR merger repairs garbled native tokens, preserves low-confidence short words,
+  // aligns x-height words via lineBaselineY, and never drops an adjacent missing word next to a wide native box.
+  const garbledNative = extractStructuredParagraphsFromItems(
+    [
+      { str: 'Allá', transform: [12, 0, 0, 12, 72, 720], width: 28, height: 12 },
+      { str: 'Luvin\uFFFD', transform: [12, 0, 0, 12, 128, 720], width: 42, height: 12 },
+    ],
+    'doc-garbled',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  assert.equal(hasGarbledPdfText(garbledNative.paragraphs), true);
+
+  const repaired = mergeOcrWordsWithExistingLayout(
+    [
+      // Adjacent missing short low-confidence word "en" between "Allá" (72..100) and "Luvina" (128..170)
+      {
+        text: 'en',
+        x: 105,
+        yTop: 114,
+        w: 16,
+        h: 7,
+        lineH: 13,
+        lineBaselineY: 122,
+        confidence: 15,
+      },
+      // Clean OCR replacement directly over garbled "Luvin\uFFFD"
+      {
+        text: 'Luvina',
+        x: 128,
+        yTop: 110,
+        w: 42,
+        h: 13,
+        lineH: 13,
+        lineBaselineY: 122,
+        confidence: 88,
+      },
+    ],
+    garbledNative.paragraphs,
+    595,
+    842,
+    'doc-garbled',
+    1
+  );
+
+  assert.equal(repaired.addedWordCount, 2);
+  const repairedText = repaired.paragraphs.map((p) => p.text).join(' ');
+  assert.equal(repairedText, 'Allá en Luvina');
+  assert.equal(hasGarbledPdfText(repaired.paragraphs), false);
+});
+
+test('Word Marker Precision & 1-to-1 Voice Sync: proportional boxes, justified spacing, kerning separation, overlap trim, plosive bridge & seek anti-backlash', async () => {
+  const {
+    CURRENT_PDF_LAYOUT_VERSION,
+    computeProportionalPartSpans,
+    extractStructuredParagraphsFromItems,
+  } = await import('../src/services/pdfLayout.ts');
+
+  // 1. Layout version bumped to >= 6 so stored PDFs re-extract accurate proportional word boxes
+  assert.ok(CURRENT_PDF_LAYOUT_VERSION >= 6);
+
+  // 2. Proportional glyph-advance spans: "mww" must be significantly wider than "ill",
+  // and trailing space on "word " must not shrink the word box by 15-20%
+  const propSpans = computeProportionalPartSpans(
+    ['ill', ' ', 'mww'],
+    60,
+    12,
+    'serif',
+    false
+  );
+  assert.equal(propSpans.length, 3);
+  assert.ok(
+    propSpans[2].width > propSpans[0].width * 2.1,
+    `Expected "mww" (${propSpans[2].width.toFixed(2)}) to be >2.1x wider than "ill" (${propSpans[0].width.toFixed(2)})`
+  );
+  assert.ok(Math.abs(propSpans[2].offsetX + propSpans[2].width - 60) < 0.05);
+
+  // Combining diacritic does not add phantom advance width
+  const plainSpan = computeProportionalPartSpans(['el'], 20, 12, 'serif', false);
+  const diacriticSpan = computeProportionalPartSpans(
+    ['e\u0301l'],
+    20,
+    12,
+    'serif',
+    false
+  );
+  assert.ok(Math.abs(plainSpan[0].width - diacriticSpan[0].width) < 0.01);
+
+  // Justified multi-word PDF item (Tw stretch): extra horizontal width goes into internal spaces,
+  // keeping each word box tightly fitted instead of ballooning across the whitespace gap
+  const justifiedItem = extractStructuredParagraphsFromItems(
+    [
+      {
+        str: 'ill in mww',
+        transform: [12, 0, 0, 12, 72, 720],
+        width: 140, // heavily justified wider than natural ~56pt
+        height: 12,
+      },
+    ],
+    'doc-justified',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  assert.equal(justifiedItem.paragraphs.length, 1);
+  const jBoxes = justifiedItem.paragraphs[0].layout?.wordBoxes || [];
+  assert.equal(jBoxes.length, 3);
+  // Natural width of "ill" at 12pt is ~10pt (~1.7% of 595pt), NOT ~7% (uniform stretched)
+  assert.ok(
+    jBoxes[0].wPct < 3.0,
+    `Justified "ill" box should stay tight (<3% width), got ${jBoxes[0].wPct.toFixed(2)}%`
+  );
+  // Wide word "mww" should be meaningfully wider than "ill"
+  assert.ok(
+    jBoxes[2].wPct > jBoxes[0].wPct * 2.0,
+    `Justified "mww" (${jBoxes[2].wPct.toFixed(2)}%) should be >2x wider than "ill" (${jBoxes[0].wPct.toFixed(2)}%)`
+  );
+  // And there should be clear whitespace between the justified words
+  assert.ok(
+    jBoxes[1].xPct - (jBoxes[0].xPct + jBoxes[0].wPct) > 4.0,
+    'Justified inter-word gap should remain uncovered whitespace between word boxes'
+  );
+
+  // 3. Tight inter-word spacing (0.13 * fontH without a space char) MUST NOT merge two words,
+  // while genuine kerning split ("fi" + "gure" at 0pt gap) MUST merge into one word
+  const tightSpacing = extractStructuredParagraphsFromItems(
+    [
+      { str: 'cat', transform: [12, 0, 0, 12, 72, 720], width: 16, height: 12 },
+      // gap = 89.56 - 88 = 1.56pt = 0.13 * 12pt -> separate word
+      { str: 'dog', transform: [12, 0, 0, 12, 89.56, 720], width: 18, height: 12 },
+      // normal gap -> "fi" + "gure" at 0pt gap -> merged word "figure"
+      { str: 'fi', transform: [12, 0, 0, 12, 114, 720], width: 7, height: 12 },
+      { str: 'gure', transform: [12, 0, 0, 12, 121, 720], width: 20, height: 12 },
+    ],
+    'doc-kerning',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  assert.equal(tightSpacing.paragraphs[0].text, 'cat dog figure');
+  assert.equal(tightSpacing.paragraphs[0].layout?.wordBoxes?.length, 3);
+
+  // 4. Same-line adjacent overlapping word boxes are trimmed cleanly so boxes never bleed over each other
+  const overlapping = extractStructuredParagraphsFromItems(
+    [
+      { str: 'alpha ', transform: [12, 0, 0, 12, 72, 720], width: 42, height: 12 },
+      // Starts at 104 (overlaps alpha's box which extends past 104)
+      { str: 'beta', transform: [12, 0, 0, 12, 104, 720], width: 26, height: 12 },
+    ],
+    'doc-overlap',
+    1,
+    { pageWidth: 595, pageHeight: 842 }
+  );
+  const ovBoxes = overlapping.paragraphs[0].layout?.wordBoxes || [];
+  assert.equal(ovBoxes.length, 2);
+  assert.ok(
+    ovBoxes[0].xPct + ovBoxes[0].wPct <= ovBoxes[1].xPct + 0.01,
+    `Adjacent word boxes must not overlap: ${ovBoxes[0].xPct + ovBoxes[0].wPct} > ${ovBoxes[1].xPct}`
+  );
+
+  // 5. Voice sync: non-punctuation 105ms plosive closure is bridged smoothly,
+  // while punctuation 105ms pause gap is preserved accurately
+  const plosiveAligned = alignWordBoundariesToTokens(
+    ['rapid', 'clock', 'ticks'],
+    [
+      { text: 'rapid', start: 0, end: 220 },
+      { text: 'clock', start: 325, end: 540 }, // 105ms plosive closure (no punctuation)
+      { text: 'ticks', start: 645, end: 860 }, // 105ms plosive closure
+    ]
+  );
+  assert.equal(plosiveAligned[0].end, 325);
+  assert.equal(plosiveAligned[1].end, 645);
+
+  const punctAligned = alignWordBoundariesToTokens(
+    ['Wait,', 'listen.'],
+    [
+      { text: 'Wait', start: 0, end: 240 },
+      { text: 'listen', start: 345, end: 600 }, // 105ms comma pause -> preserved!
+    ]
+  );
+  assert.equal(punctAligned[0].end, 240);
+  assert.equal(punctAligned[1].start, 345);
+
+  // 6. Anti-backlash seek floor in NeuralTTSEngine: pre-roll (-8ms) + acoustic latency
+  // must never flash the yellow marker backwards onto word 1 right after seeking to word 2
+  const engineAny = ttsEngine as unknown as Record<string, unknown>;
+  const prevState = ttsEngine.getState();
+  const fakeAudio = {
+    currentTime: 0.492, // 492ms -> 8ms before word 2 start (500ms)
+    duration: 2.0,
+    paused: false,
+    readyState: 4,
+    playbackRate: 1.0,
+  };
+  try {
+    engineAny.audioElement = fakeAudio;
+    engineAny.state = {
+      ...prevState,
+      isPlaying: true,
+      isPaused: false,
+      paragraphId: 'p-seek-test',
+      wordIndex: 2,
+      currentWordText: 'gamma',
+      syncBufferMs: 0,
+      words: [
+        { text: 'alpha', start: 0, end: 240 },
+        { text: 'beta', start: 250, end: 495 },
+        { text: 'gamma', start: 500, end: 760 },
+      ],
+    };
+    engineAny.activeUnitId = 'p-seek-test';
+    engineAny.activeSegments = null;
+    engineAny.activeMergedWordIndex = 2;
+    engineAny.acousticLatencyMs = 15;
+    engineAny.seekFloorMergedIdx = 2;
+    engineAny.seekFloorUntilPerfMs =
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 140;
+
+    (engineAny.syncCurrentTimeToWords as () => void)();
+    // Without seekFloorMergedIdx, 492ms - 15ms = 477ms would flash back to word 1 ("beta")!
+    assert.equal(ttsEngine.getState().wordIndex, 2);
+    assert.equal(ttsEngine.getState().currentWordText, 'gamma');
+
+    // Once audio crosses into word 2 (530ms - 15ms = 515ms >= 500ms), floor clears cleanly
+    fakeAudio.currentTime = 0.53;
+    (engineAny.syncCurrentTimeToWords as () => void)();
+    assert.equal(ttsEngine.getState().wordIndex, 2);
+    assert.equal(engineAny.seekFloorMergedIdx, -1);
+  } finally {
+    engineAny.audioElement = null;
+    engineAny.seekFloorMergedIdx = -1;
+    engineAny.seekFloorUntilPerfMs = 0;
+    engineAny.activeMergedWordIndex = -1;
+    engineAny.state = prevState;
+  }
+});
+
+test('Broadcast Loudness Leveler, Layout v7 Width Precision & Hover Encyclopedia Policy', async () => {
+  const {
+    VOICE_GATE_RMS,
+    MIN_AGC_GAIN,
+    MAX_AGC_GAIN,
+    computeSpeechRms,
+    computeTargetLoudnessGain,
+  } = await import('../src/services/audioLoudness.ts');
+  const {
+    CURRENT_PDF_LAYOUT_VERSION,
+    computeProportionalPartSpans,
+  } = await import('../src/services/pdfLayout.ts');
+  const {
+    HOVER_ENCYCLOPEDIA_DELAY_MS,
+    HOVER_POINTER_MOVE_DEADZONE_PX,
+    isHoverableWordToken,
+    hasPointerMovedPastDeadzone,
+    shouldDismissSidebarOnPointerMove,
+  } = await import('../src/services/hoverWordPolicy.ts');
+
+  // 1. Broadcast Loudness Leveler: lifts quiet mid-sentence speech dips while keeping silence unboosted
+  const silentBuf = new Float32Array(256).fill(0.002);
+  assert.ok(computeSpeechRms(silentBuf) < VOICE_GATE_RMS);
+
+  const quietSpeechBuf = new Float32Array(256).fill(0.05);
+  const quietRms = computeSpeechRms(quietSpeechBuf);
+  assert.ok(Math.abs(quietRms - 0.05) < 0.001);
+
+  let gain = 1.0;
+  for (let i = 0; i < 30; i++) {
+    gain = computeTargetLoudnessGain(quietRms, gain, 0.016);
+  }
+  assert.ok(
+    gain > 1.7 && gain <= MAX_AGC_GAIN,
+    `Quiet speech should be boosted smoothly toward broadcast level, got gain=${gain.toFixed(3)}`
+  );
+
+  // During a silent pause right after boosted quiet speech, gain relaxes toward 1.0 (never pumps up!)
+  const gainAfterPause = computeTargetLoudnessGain(0.001, gain, 0.1);
+  assert.ok(gainAfterPause < gain && gainAfterPause >= 1.0);
+
+  // Loud syllable peaks are tamed rapidly without dropping below MIN_AGC_GAIN
+  let peakGain = 1.5;
+  for (let i = 0; i < 15; i++) {
+    peakGain = computeTargetLoudnessGain(0.4, peakGain, 0.016);
+  }
+  assert.ok(peakGain < 0.9 && peakGain >= MIN_AGC_GAIN);
+
+  // 2. Layout v7 word-box precision: justified single-word with trailing space + outlier clamping
+  assert.ok(CURRENT_PDF_LAYOUT_VERSION >= 7);
+
+  // Justified single-word item `"The "` with stretched trailing space (total 34pt at 12pt font)
+  // must keep `"The"` tightly fitted (~19-21pt) rather than inflating it to ~28pt
+  const singleJustified = computeProportionalPartSpans(
+    ['The', ' '],
+    34,
+    12,
+    'serif',
+    false
+  );
+  assert.ok(
+    singleJustified[0].width < 24,
+    `Justified "The " word box should stay tight (<24pt), got ${singleJustified[0].width.toFixed(2)}pt`
+  );
+  assert.ok(
+    singleJustified[1].width > 10,
+    `Stretched trailing space should absorb justification surplus, got ${singleJustified[1].width.toFixed(2)}pt`
+  );
+
+  // Standalone single-word extreme overshoot ("in" at 12pt reported as 36pt) is trimmed cleanly
+  const oversizedSingle = computeProportionalPartSpans(
+    ['in'],
+    36,
+    12,
+    'serif',
+    false
+  );
+  assert.ok(
+    oversizedSingle[0].width < 20,
+    `Oversized single word "in" should be clamped (<20pt), got ${oversizedSingle[0].width.toFixed(2)}pt`
+  );
+
+  // Severely collapsed single-word italic/subset width ("equilibrium" at 12pt reported as 20pt) is gently expanded
+  const undersizedSingle = computeProportionalPartSpans(
+    ['equilibrium'],
+    20,
+    12,
+    'serif',
+    false,
+    true
+  );
+  assert.ok(
+    undersizedSingle[0].width > 30,
+    `Undersized single word "equilibrium" should expand (>30pt), got ${undersizedSingle[0].width.toFixed(2)}pt`
+  );
+
+  // 3. Hover Encyclopedia Policy: 1.5-2s dwell window, lexical filtering, 6px deadzone & pinned protection
+  assert.ok(
+    HOVER_ENCYCLOPEDIA_DELAY_MS >= 1500 && HOVER_ENCYCLOPEDIA_DELAY_MS <= 2000
+  );
+  assert.equal(HOVER_POINTER_MOVE_DEADZONE_PX, 6);
+
+  assert.equal(isHoverableWordToken('hemoglobin,'), true);
+  assert.equal(isHoverableWordToken('«Luvina»'), true);
+  assert.equal(isHoverableWordToken('är'), true);
+  assert.equal(isHoverableWordToken('—'), false);
+  assert.equal(isHoverableWordToken('a'), false);
+  assert.equal(isHoverableWordToken('...'), false);
+
+  // Sub-6px micro-jitter stays inside deadzone; real movement exceeds it
+  assert.equal(hasPointerMovedPastDeadzone(100, 100, 103, 104), false); // dist 5 <= 6
+  assert.equal(hasPointerMovedPastDeadzone(100, 100, 106, 103), true); // dist 6.7 > 6
+
+  // Only temporary 'hover' previews dismiss on pointer movement; 'pinned' panels stay open
+  assert.equal(
+    shouldDismissSidebarOnPointerMove('hover', true, { x: 100, y: 100 }, 103, 103),
+    false
+  );
+  assert.equal(
+    shouldDismissSidebarOnPointerMove('hover', true, { x: 100, y: 100 }, 112, 100),
+    true
+  );
+  assert.equal(
+    shouldDismissSidebarOnPointerMove('pinned', true, { x: 100, y: 100 }, 300, 300),
+    false
+  );
+});
+
+test('PDF Table Reading Order: reads 3-column tables and 2-column tables row-by-row left-to-right while keeping wrapped cells intact', async () => {
+  const {
+    CURRENT_PDF_LAYOUT_VERSION,
+    extractStructuredParagraphsFromItems,
+  } = await import('../src/services/pdfLayout.ts');
+
+  assert.ok(
+    CURRENT_PDF_LAYOUT_VERSION >= 8,
+    `Expected CURRENT_PDF_LAYOUT_VERSION >= 8, got ${CURRENT_PDF_LAYOUT_VERSION}`
+  );
+
+  const W = 612;
+  const H = 792;
+  const mk = (
+    str: string,
+    x: number,
+    yTop: number,
+    width: number,
+    height = 11,
+    fontName = 'Helvetica'
+  ) => ({
+    str,
+    transform: [height, 0, 0, height, x, H - yTop],
+    width,
+    height,
+    fontName,
+  });
+
+  // 1. 3-column academic table with header row, numeric data, and a 2-line wrapped cell in Row 2 Col 1
+  const tableItems = [
+    mk('Table 1. Oxygen affinity across physiological conditions.', 60, 100, 310, 11, 'Helvetica-Bold'),
+    // Header row
+    mk('Condition', 60, 130, 80, 11, 'Helvetica-Bold'),
+    mk('P50 (mmHg)', 250, 130, 80, 11, 'Helvetica-Bold'),
+    mk('Change (%)', 420, 130, 80, 11, 'Helvetica-Bold'),
+    // Row 1
+    mk('Normal resting arterial', 60, 152, 135, 11),
+    mk('26.8', 250, 152, 26, 11),
+    mk('0.0%', 420, 152, 30, 11),
+    // Row 2 (Col 1 wraps onto 2 lines)
+    mk('Acute metabolic', 60, 174, 110, 11),
+    mk('acidosis state', 60, 187, 95, 11),
+    mk('31.4', 250, 174, 26, 11),
+    mk('+17.2%', 420, 174, 42, 11),
+    // Row 3
+    mk('High altitude', 60, 210, 85, 11),
+    mk('29.1', 250, 210, 26, 11),
+    mk('+8.6%', 420, 210, 36, 11),
+    // Body prose below table
+    mk('These findings confirm the classic Bohr shift response in vivo.', 60, 260, 360, 11),
+  ];
+
+  const extracted = extractStructuredParagraphsFromItems(
+    tableItems,
+    'doc-table-3col',
+    1,
+    { pageWidth: W, pageHeight: H }
+  );
+
+  const texts = extracted.paragraphs.map((p) => p.text);
+  const idxCondition = texts.findIndex((t) => t.includes('Condition'));
+  const idxP50 = texts.findIndex((t) => t.includes('P50'));
+  const idxChange = texts.findIndex((t) => t.includes('Change'));
+  const idxNormal = texts.findIndex((t) => t.includes('Normal resting'));
+  const idx268 = texts.findIndex((t) => t.includes('26.8'));
+  const idx00 = texts.findIndex((t) => t.includes('0.0%'));
+  const idxAcute = texts.findIndex((t) => t.includes('Acute metabolic'));
+  const idxAcidosis = texts.findIndex((t) => t.includes('acidosis state'));
+  const idx314 = texts.findIndex((t) => t.includes('31.4'));
+  const idx172 = texts.findIndex((t) => t.includes('+17.2%'));
+  const idxAlt = texts.findIndex((t) => t.includes('High altitude'));
+  const idx291 = texts.findIndex((t) => t.includes('29.1'));
+
+  assert.ok(
+    idxCondition >= 0 && idxP50 > idxCondition && idxChange > idxP50,
+    `Header row must read left-to-right: ${JSON.stringify(texts)}`
+  );
+  assert.ok(
+    idxNormal > idxChange && idx268 > idxNormal && idx00 > idx268,
+    `Row 1 must read left-to-right after header: ${JSON.stringify(texts)}`
+  );
+  assert.ok(
+    idxAcute > idx00 && idxAcidosis >= idxAcute && idx314 > idxAcidosis && idx172 > idx314,
+    `Row 2 wrapped cell must stay before its row values 31.4 and +17.2%: ${JSON.stringify(texts)}`
+  );
+  assert.ok(
+    idxAlt > idx172 && idx291 > idxAlt,
+    `Row 3 must follow Row 2 row-by-row: ${JSON.stringify(texts)}`
+  );
+  // Ensure Row 1 Col 1 was NOT merged with Row 1 Col 2 into one cell
+  assert.equal(
+    texts[idxNormal].includes('26.8'),
+    false,
+    `Adjacent table columns must remain distinct cells: ${texts[idxNormal]}`
+  );
+
+  // 2. 2-column asymmetric Term | Definition table under a Table caption reads row-by-row
+  const twoColTableItems = [
+    mk('Tabell 2. Centrala begrepp', 60, 100, 180, 11, 'Helvetica-Bold'),
+    mk('Term', 60, 126, 40, 11, 'Helvetica-Bold'),
+    mk('Beskrivning', 200, 126, 90, 11, 'Helvetica-Bold'),
+    mk('Hypoxi', 60, 148, 45, 11),
+    mk('Syrebrist i vävnaderna vid låg syrgasmättnad.', 200, 148, 280, 11),
+    mk('Acidos', 60, 170, 45, 11),
+    mk('Sänkt pH-värde i arteriellt blod.', 200, 170, 230, 11),
+    mk('Alkalois', 60, 192, 50, 11),
+    mk('Förhöjt pH-värde i blodet.', 200, 192, 190, 11),
+  ];
+
+  const extracted2Col = extractStructuredParagraphsFromItems(
+    twoColTableItems,
+    'doc-table-2col',
+    1,
+    { pageWidth: W, pageHeight: H }
+  );
+  const t2 = extracted2Col.paragraphs.map((p) => p.text);
+  const iHypoxi = t2.findIndex((t) => t.includes('Hypoxi'));
+  const iSyre = t2.findIndex((t) => t.includes('Syrebrist'));
+  const iAcidos = t2.findIndex((t) => t.includes('Acidos'));
+  const iSankt = t2.findIndex((t) => t.includes('Sänkt pH'));
+  assert.ok(
+    iHypoxi >= 0 && iSyre > iHypoxi && iAcidos > iSyre && iSankt > iAcidos,
+    `2-column term/definition table must read row-by-row: ${JSON.stringify(t2)}`
+  );
+});
+
+test('Speed Regulator: crisp magnetic snapping and +/- preset stepping match zoom ergonomics', async () => {
+  const {
+    snapSpeedRate,
+    stepSpeedRate,
+    STANDARD_SPEED_STEPS,
+    MIN_SPEED,
+    MAX_SPEED,
+  } = await import('../src/services/sliderUtils.ts');
+
+  // Snaps cleanly onto standard presets (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+  assert.equal(snapSpeedRate(0.95), 1.0);
+  assert.equal(snapSpeedRate(1.05), 1.0);
+  assert.equal(snapSpeedRate(1.20), 1.25);
+  assert.equal(snapSpeedRate(1.45), 1.5);
+  assert.equal(snapSpeedRate(1.70), 1.75);
+
+  // +/- button stepping traverses STANDARD_SPEED_STEPS cleanly and respects bounds
+  assert.equal(stepSpeedRate(1.0, 1), 1.1);
+  assert.equal(stepSpeedRate(1.1, 1), 1.25);
+  assert.equal(stepSpeedRate(1.0, -1), 0.9);
+  assert.equal(stepSpeedRate(0.9, -1), 0.85);
+  assert.equal(stepSpeedRate(MIN_SPEED, -1), MIN_SPEED);
+  assert.equal(stepSpeedRate(MAX_SPEED, 1), MAX_SPEED);
+  assert.equal(STANDARD_SPEED_STEPS[0], MIN_SPEED);
+  assert.equal(STANDARD_SPEED_STEPS[STANDARD_SPEED_STEPS.length - 1], MAX_SPEED);
+});
+
+test('Skip References Upgrade: handles long multi-citations, Chicago style, glued citations, superscripts, DOIs, and legal locators', async () => {
+  const { getSpokenTextWithCitationFilter } = await import(
+    '../src/services/ttsEngine.ts'
+  );
+
+  // 1. Long semicolon-separated multi-citation list (>20 words)
+  const longMulti =
+    '(Anderson & Brown, 2018; Chen, Patel, & Kumar, 2019; Eriksson et al., 2020; García-López, 2021; Novak, Smith, & Zhang, 2022; Östergren, 2023)';
+  assert.equal(isAcademicCitationSegment(longMulti), true);
+
+  // 2. Chicago / Harvard space-separated author-year lists
+  assert.equal(isAcademicCitationSegment('(Smith 2020; Jones 2021)'), true);
+  assert.equal(isAcademicCitationSegment('(World Health Organization [WHO], 2020)'), true);
+
+  // 3. URLs, DOIs, arXiv & PMID parentheticals
+  assert.equal(
+    isAcademicCitationSegment('(https://doi.org/10.1038/s41586-020-2008-3)'),
+    true
+  );
+  assert.equal(isAcademicCitationSegment('(doi: 10.1126/science.abc1234)'), true);
+  assert.equal(isAcademicCitationSegment('[arXiv:2305.12345]'), true);
+
+  // 4. Latin & Swedish/European academic locators
+  assert.equal(isAcademicCitationSegment('(ibid., p. 14)'), true);
+  assert.equal(isAcademicCitationSegment('(supra, note 5)'), true);
+  assert.equal(isAcademicCitationSegment('(a.a., s. 42)'), true);
+  assert.equal(isAcademicCitationSegment('[e.g., 1–4]'), true);
+
+  // 5. Glued citations preserve the host word while omitting the citation itself
+  const glued =
+    'Oxygen binds hemoglobin[1,2] inside red cells(Smith, 2020) rapidly.';
+  const gluedMask = getSkippedCitationTokenMask(glued);
+  assert.equal(gluedMask[2], false, 'Host word glued to [1,2] must NOT be fully masked');
+  const gluedSpoken = getSpokenTextWithCitationFilter(glued, true);
+  assert.ok(
+    gluedSpoken.includes('hemoglobin') &&
+      gluedSpoken.includes('cells') &&
+      !gluedSpoken.includes('1,2') &&
+      !gluedSpoken.includes('Smith'),
+    `Expected host words preserved and glued citations stripped, got: "${gluedSpoken}"`
+  );
+
+  // 6. Unicode superscript footnote numbers stripped without touching scientific exponents
+  const supText = 'The clinical trial showed strong results.¹⁻³ Area was 4 cm² at 10⁻³ M.';
+  const supSpoken = getSpokenTextWithCitationFilter(supText, true);
+  assert.ok(
+    supSpoken.includes('results.') &&
+      !supSpoken.includes('¹') &&
+      supSpoken.includes('cm²') &&
+      supSpoken.includes('10⁻³'),
+    `Expected footnote superscripts stripped and scientific powers preserved, got: "${supSpoken}"`
+  );
+});
+
+
+
+
+

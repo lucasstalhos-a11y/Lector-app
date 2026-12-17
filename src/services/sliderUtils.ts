@@ -1,4 +1,9 @@
+export const MIN_SPEED = 0.5;
+export const MAX_SPEED = 2.0;
 export const SPEED_SNAP_TARGETS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0] as const;
+export const STANDARD_SPEED_STEPS = [
+  0.5, 0.6, 0.75, 0.85, 0.9, 1.0, 1.1, 1.25, 1.35, 1.5, 1.65, 1.75, 1.9, 2.0,
+] as const;
 export const MIN_ZOOM = 50;
 export const MAX_ZOOM = 250;
 export const ZOOM_SNAP_TARGETS = [50, 75, 100, 125, 150, 175, 200, 250] as const;
@@ -26,11 +31,33 @@ export function snapToTarget(
   return closestTarget !== null ? closestTarget : rawValue;
 }
 
-export function snapSpeedRate(rawRate: number): number {
+export function clampSpeedRate(rawRate: number): number {
   if (!Number.isFinite(rawRate)) return 1.0;
-  const clamped = Math.max(0.5, Math.min(2.0, rawRate));
-  const snapped = snapToTarget(clamped, SPEED_SNAP_TARGETS, 0.045);
-  return Math.round(snapped * 20) / 20;
+  return Math.max(MIN_SPEED, Math.min(MAX_SPEED, rawRate));
+}
+
+export function snapSpeedRate(rawRate: number): number {
+  const clamped = clampSpeedRate(rawRate);
+  const snapped = snapToTarget(clamped, SPEED_SNAP_TARGETS, 0.055);
+  return clampSpeedRate(Math.round(snapped * 20) / 20);
+}
+
+/**
+ * Steps to the next or previous standard playback speed preset cleanly.
+ */
+export function stepSpeedRate(currentRate: number, direction: 1 | -1): number {
+  const rate = clampSpeedRate(currentRate);
+  const eps = 0.001;
+  if (direction === 1) {
+    for (const step of STANDARD_SPEED_STEPS) {
+      if (step > rate + eps) return step;
+    }
+    return STANDARD_SPEED_STEPS[STANDARD_SPEED_STEPS.length - 1];
+  }
+  for (let i = STANDARD_SPEED_STEPS.length - 1; i >= 0; i--) {
+    if (STANDARD_SPEED_STEPS[i] < rate - eps) return STANDARD_SPEED_STEPS[i];
+  }
+  return STANDARD_SPEED_STEPS[0];
 }
 
 export function clampZoom(rawZoom: number): number {

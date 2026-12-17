@@ -585,7 +585,7 @@ export function alignWordBoundariesToTokens(
       const gap = next.start - curr.end;
       const srcWord = sourceTokens[spokenSrcIndices[i]];
       const hasClausePausePunct = /[.!?;:,—–][”"')\]}]*$/.test(srcWord);
-      if (gap > 0 && gap <= 80 && !hasClausePausePunct) {
+      if (gap > 0 && gap <= 120 && !hasClausePausePunct) {
         curr.end = next.start;
       }
     }

@@ -24,9 +24,10 @@ export default defineConfig(() => {
           short_name: 'Lector',
           description:
             '100% lokal och gratis akademisk PDF- och dokumentläsare med offline-caching, gul textmarkering, ord-för-ord uppläsning (TTS), fuzzy-sökning och direkta ordförklaringar.',
-          theme_color: '#0284c7',
+          theme_color: '#ffffff',
           background_color: '#ffffff',
-          display: 'standalone',
+          display: 'fullscreen',
+          display_override: ['fullscreen', 'standalone'],
           orientation: 'any',
           start_url: '/',
           scope: '/',
@@ -54,12 +55,27 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,mjs}'],
+          globIgnores: ['pdfjs/**'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//, /^\/synthesize/],
           runtimeCaching: [
             {
               urlPattern: /^\/(?:api|synthesize)(?:\/|$)/,
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/pdfjs\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'pdfjs-assets-cache',
+                expiration: {
+                  maxEntries: 250,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
             {
               urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,

@@ -125,9 +125,9 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
       role="dialog"
       aria-label="Find in PDF"
       style={{
-        top: `calc(env(safe-area-inset-top, 0px) + ${topOffsetPx}px)`,
-        left: 'env(safe-area-inset-left, 0px)',
-        right: 'env(safe-area-inset-right, 0px)',
+        top: `calc(var(--sat) + ${topOffsetPx}px)`,
+        left: 'var(--sal)',
+        right: 'var(--sar)',
       }}
       className="pointer-events-none fixed z-[45] flex justify-center px-3 animate-in fade-in zoom-in-95 duration-150"
     >

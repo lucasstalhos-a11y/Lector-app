@@ -29,6 +29,7 @@ import {
   ReaderTheme,
   SearchResult,
   ActiveSearchTarget,
+  SupportedDocLang,
 } from './types/study';
 import {
   INITIAL_DOCUMENTS,
@@ -67,7 +68,9 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useEnvironment } from './hooks/useEnvironment';
 import {
   registerAndroidBackButtonHandler,
+  setNativeImmersiveFullscreen,
   syncAndroidStatusBar,
+  syncBrowserFullscreen,
 } from './services/androidNative';
 import {
   buildStudyNotesMarkdown,
@@ -275,10 +278,26 @@ export default function App() {
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = readerTheme;
+    const themeBg =
+      readerTheme === 'dark'
+        ? '#000000'
+        : readerTheme === 'sepia'
+          ? '#F4EEDC'
+          : '#FFFFFF';
     if (readerTheme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    root.style.backgroundColor = themeBg;
+    if (document.body) {
+      document.body.style.backgroundColor = themeBg;
+    }
+    const themeColorMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]'
+    );
+    if (themeColorMeta) {
+      themeColorMeta.content = themeBg;
     }
     try {
       localStorage.setItem('studielasare_theme', readerTheme);
@@ -319,6 +338,13 @@ export default function App() {
     !isToolsMenuOpen &&
     !isSearchBarOpen &&
     !isOverviewOpen;
+
+  useEffect(() => {
+    void setNativeImmersiveFullscreen(isImmersiveMode);
+    if (!isImmersiveMode) {
+      void syncBrowserFullscreen(false);
+    }
+  }, [isImmersiveMode]);
 
   const backStateRef = useRef({
     isOverviewOpen: false,
@@ -581,6 +607,8 @@ export default function App() {
     );
   };
 
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
   const highlightsRef = useRef(highlights);
   highlightsRef.current = highlights;
 
@@ -595,6 +623,49 @@ export default function App() {
   const handleExitFocusDimmed = useCallback(() => {
     setIsImmersiveMode(false);
   }, []);
+
+  const handleUpdateDocumentPage = useCallback(
+    async (
+      docId: string,
+      updatedPage: StudyPage,
+      detectedLang?: SupportedDocLang
+    ) => {
+      const existingDoc = documentsRef.current.find((d) => d.id === docId);
+      const nextDoc: StudyDocument | null = existingDoc
+        ? {
+            ...existingDoc,
+            detectedLang: detectedLang ?? existingDoc.detectedLang,
+            pages: existingDoc.pages.map((p) =>
+              p.pageNumber === updatedPage.pageNumber ? updatedPage : p
+            ),
+          }
+        : null;
+
+      if (nextDoc) {
+        documentsRef.current = documentsRef.current.map((doc) =>
+          doc.id === docId ? nextDoc : doc
+        );
+      }
+
+      setDocuments((prev) =>
+        prev.map((doc) => {
+          if (doc.id !== docId) return doc;
+          return {
+            ...doc,
+            detectedLang: detectedLang ?? doc.detectedLang,
+            pages: doc.pages.map((p) =>
+              p.pageNumber === updatedPage.pageNumber ? updatedPage : p
+            ),
+          };
+        })
+      );
+
+      if (nextDoc) {
+        await saveDocumentToDb(nextDoc);
+      }
+    },
+    []
+  );
 
   const handleAddHighlight = useCallback(
     async (
@@ -904,7 +975,7 @@ export default function App() {
       onDragOver={handleWindowDragOver}
       onDragLeave={handleWindowDragLeave}
       onDrop={handleWindowDrop}
-      className={`h-[100dvh] w-full flex flex-col overflow-hidden relative transition-colors duration-200 ${
+      className={`h-full min-h-[100dvh] w-full flex flex-col overflow-hidden relative transition-colors duration-200 ${
         readerTheme === 'sepia'
           ? 'bg-[#F4EEDC] text-[#2F2418]'
           : 'bg-white dark:bg-black text-black dark:text-white'
@@ -948,12 +1019,12 @@ export default function App() {
         inert={isReaderMenusDimmed}
         style={{
           top: isCompactLandscape
-            ? 'calc(env(safe-area-inset-top, 0px) + 0.25rem)'
+            ? 'calc(var(--sat) + 0.25rem)'
             : isPhoneBar
-              ? 'calc(env(safe-area-inset-top, 0px) + 0.4rem)'
-              : 'calc(env(safe-area-inset-top, 0px) + 0.75rem)',
-          left: 'calc(env(safe-area-inset-left, 0px) + 0.5rem)',
-          right: 'calc(env(safe-area-inset-right, 0px) + 0.5rem)',
+              ? 'calc(var(--sat) + 0.4rem)'
+              : 'calc(var(--sat) + 0.75rem)',
+          left: 'calc(var(--sal) + 0.5rem)',
+          right: 'calc(var(--sar) + 0.5rem)',
         }}
         className={`pointer-events-none fixed z-40 flex items-center justify-center [transform:translateZ(0)] transition-all ${
           isReaderMenusDimmed
@@ -962,57 +1033,103 @@ export default function App() {
         }`}
       >
         {isPhoneBar ? (
-          /* Dedicated Ultra-Slim Phone Header — fits 320px+ with zero clipping */
+          /* Reading-First Compact Phone Header — replaces wide PDF selector with direct reading controls */
           <div
-            className={`liquid-glass-bar flex items-center justify-between gap-1 w-full max-w-[580px] ${
+            className={`liquid-glass-bar flex items-center justify-between gap-1 w-full max-w-[540px] ${
               isCompactLandscape
                 ? 'px-1.5 py-0.5 min-h-[36px] rounded-xl text-[11px]'
-                : 'px-2 py-1 min-h-[40px] rounded-2xl text-xs'
+                : 'px-1.5 py-1 min-h-[40px] rounded-2xl text-xs'
             } text-black dark:text-white ${
               isReaderMenusDimmed ? 'pointer-events-none' : 'pointer-events-auto'
             }`}
           >
-            {/* Document & inline page indicator pill */}
+            {/* Compact Library / PDF Switcher icon */}
             <button
               type="button"
               aria-expanded={isDocMenuOpen}
               aria-haspopup="dialog"
+              aria-label={`Library — current PDF: ${currentDocument.title}`}
               onClick={() => {
                 setIsToolsMenuOpen(false);
                 setIsSearchBarOpen(false);
                 setActiveSearchTarget(null);
                 setIsDocMenuOpen((prev) => !prev);
               }}
-              className={`flex-1 min-w-0 flex items-center gap-1.5 pl-2 pr-1.5 ${
-                isCompactLandscape ? 'h-7' : 'h-8'
-              } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 transition-colors text-left cursor-pointer`}
-              title="Switch PDF or manage folders"
+              className={`inline-flex items-center justify-center ${
+                isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
+              } rounded-xl border transition-colors shrink-0 cursor-pointer ${
+                isDocMenuOpen
+                  ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
+                  : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] text-sky-600 dark:text-sky-400'
+              }`}
+              title={`Library (${currentDocument.title})`}
             >
-              <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-              <span className="text-[11px] font-semibold text-neutral-900 dark:text-white truncate flex-1 min-w-0">
-                {currentDocument.title}
-              </span>
-              <span className="text-[10px] font-mono-num font-semibold text-sky-700 dark:text-sky-300 shrink-0">
-                {currentPageNumber}/{currentDocument.pageCount}
-              </span>
-              <ChevronDown
-                className={`w-3 h-3 text-neutral-500 dark:text-neutral-300 transition-transform duration-200 shrink-0 ${
-                  isDocMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
             </button>
 
-            {/* Offline badge when offline */}
-            {!isOnline && (
-              <span
-                role="status"
-                aria-label="Offline mode"
-                title="Offline mode — cached PDFs and local annotations remain available"
-                className="inline-flex items-center justify-center p-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-800 dark:text-amber-200 shrink-0"
+            {/* Direct Inline Page Jumper */}
+            <div
+              title="Jump directly to page"
+              className={`inline-flex items-center px-1.5 ${
+                isCompactLandscape ? 'h-7' : 'h-8'
+              } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0 font-mono-num focus-within:ring-2 focus-within:ring-sky-500/60`}
+            >
+              <select
+                aria-label="Jump to page"
+                value={currentPageNumber}
+                onMouseDown={() => {
+                  if (isSearchBarOpen) {
+                    setIsSearchBarOpen(false);
+                    setActiveSearchTarget(null);
+                  }
+                }}
+                onChange={(e) => {
+                  const targetPage = parseInt(e.target.value, 10);
+                  if (Number.isFinite(targetPage)) {
+                    setIsSearchBarOpen(false);
+                    setActiveSearchTarget(null);
+                    setCurrentPageNumber(targetPage);
+                    setPageJumpRequest((prev) => ({
+                      pageNumber: targetPage,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }));
+                  }
+                }}
+                className="text-[11px] font-semibold bg-transparent text-sky-800 dark:text-sky-300 focus:outline-none cursor-pointer"
               >
-                <WifiOff className="w-3 h-3 shrink-0" />
-              </span>
-            )}
+                {currentDocument.pages.map((p) => (
+                  <option
+                    key={p.pageNumber}
+                    value={p.pageNumber}
+                    className="bg-white dark:bg-black text-black dark:text-white"
+                  >
+                    {p.pageNumber}/{currentDocument.pageCount}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Yellow Underline quick toggle */}
+            <button
+              type="button"
+              aria-pressed={underlineMode}
+              aria-label="Toggle quick yellow underline mode"
+              onClick={() => setUnderlineMode((v) => !v)}
+              className={`inline-flex items-center justify-center ${
+                isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
+              } rounded-xl transition-colors shrink-0 cursor-pointer ${
+                underlineMode
+                  ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-900 dark:text-yellow-300 border border-amber-500/60 dark:border-yellow-400/60'
+                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-700 dark:text-neutral-200'
+              }`}
+              title={
+                underlineMode
+                  ? 'Yellow underline active'
+                  : 'Enable quick yellow underline'
+              }
+            >
+              <Underline className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
             {/* Search button */}
             <button
@@ -1039,12 +1156,74 @@ export default function App() {
               <Search className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             </button>
 
+            {/* Quick Theme Cycle (Light -> Sepia -> Dark) */}
+            <button
+              type="button"
+              aria-label={`Switch reader theme (current: ${readerTheme})`}
+              onClick={() =>
+                setReaderTheme((prev) =>
+                  prev === 'light'
+                    ? 'sepia'
+                    : prev === 'sepia'
+                      ? 'dark'
+                      : 'light'
+                )
+              }
+              className={`inline-flex items-center justify-center ${
+                isCompactLandscape ? 'min-w-[28px] h-7 px-1' : 'min-w-[32px] h-8 px-1.5'
+              } rounded-xl hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100 transition-colors shrink-0 cursor-pointer`}
+              title={`Theme: ${readerTheme} (tap to cycle)`}
+            >
+              {readerTheme === 'light' ? (
+                <Sun className="w-3.5 h-3.5" />
+              ) : readerTheme === 'sepia' ? (
+                <span className="text-[10px] font-bold tracking-tight text-[#5A4228]">
+                  SEP
+                </span>
+              ) : (
+                <Moon className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {/* Focus / Immersive Reading Mode */}
+            <button
+              type="button"
+              aria-pressed={isImmersiveMode}
+              aria-label="Enter focus reading mode"
+              onClick={() => {
+                setIsToolsMenuOpen(false);
+                setIsDocMenuOpen(false);
+                setIsSearchBarOpen(false);
+                setActiveSearchTarget(null);
+                setIsImmersiveMode(true);
+                void syncBrowserFullscreen(true);
+              }}
+              className={`inline-flex items-center justify-center ${
+                isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
+              } rounded-xl hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-700 dark:text-neutral-200 transition-colors shrink-0 cursor-pointer`}
+              title="Focus mode"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Offline badge when offline */}
+            {!isOnline && (
+              <span
+                role="status"
+                aria-label="Offline mode"
+                title="Offline mode — cached PDFs and local annotations remain available"
+                className="inline-flex items-center justify-center p-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-800 dark:text-amber-200 shrink-0"
+              >
+                <WifiOff className="w-3 h-3 shrink-0" />
+              </span>
+            )}
+
             {/* Compact Aa Display & Study Tools Trigger */}
             <button
               type="button"
               aria-expanded={isToolsMenuOpen}
               aria-haspopup="dialog"
-              aria-label="Reader display, page jump, and study tools"
+              aria-label="Reader display, zoom, and study tools"
               onClick={() => {
                 setIsDocMenuOpen(false);
                 setIsSearchBarOpen(false);
@@ -1058,14 +1237,14 @@ export default function App() {
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
                   : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100'
               }`}
-              title="Text size, theme, page jump & tools"
+              title="Zoom, display settings & tools"
             >
               <span className="font-reader font-bold leading-none">Aa</span>
               <SlidersHorizontal className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-              {(underlineMode || zoom !== 100) && (
+              {zoom !== 100 && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-yellow-400"
+                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400"
                 />
               )}
             </button>
@@ -1099,13 +1278,13 @@ export default function App() {
                 setIsDocMenuOpen((prev) => !prev);
               }}
               className="flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 transition-colors text-left cursor-pointer shrink-0"
-              title="Manage PDFs, folders, or delete documents"
+              title={`Manage PDFs & folders (${currentDocument.title})`}
             >
               <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
               <span
                 className={`text-xs xl:text-[13px] font-medium text-neutral-900 dark:text-white truncate ${
                   env.isTablet && !env.isLandscape
-                    ? 'max-w-[96px]'
+                    ? 'max-w-[78px]'
                     : 'max-w-[96px] md:max-w-[110px] lg:max-w-[125px] xl:max-w-[145px] 2xl:max-w-[205px]'
                 }`}
               >
@@ -1354,7 +1533,7 @@ export default function App() {
                   aria-label="Zoom level"
                   min={MIN_ZOOM}
                   max={MAX_ZOOM}
-                  step={5}
+                  step={1}
                   value={zoom}
                   onChange={(e) =>
                     setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
@@ -1450,6 +1629,7 @@ export default function App() {
                 setIsSearchBarOpen(false);
                 setIsOverviewOpen(false);
                 setIsImmersiveMode(true);
+                void syncBrowserFullscreen(true);
               }}
               title="Full immersive mode (Esc to exit)"
               className="inline-flex items-center gap-1.5 px-2 2xl:px-2.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer shrink-0"
@@ -1486,10 +1666,10 @@ export default function App() {
           aria-modal="true"
           aria-label="Reader display and study tools"
           style={{
-            paddingTop: `calc(env(safe-area-inset-top, 0px) + ${env.layout.headerHeightPx + (isCompactLandscape ? 12 : 20)}px)`,
-            paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 0.75rem)',
-            paddingRight: 'calc(env(safe-area-inset-right, 0px) + 0.75rem)',
-            paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.75rem)',
+            paddingTop: `calc(var(--sat) + ${env.layout.headerHeightPx + (isCompactLandscape ? 12 : 20)}px)`,
+            paddingLeft: 'calc(var(--sal) + 0.75rem)',
+            paddingRight: 'calc(var(--sar) + 0.75rem)',
+            paddingBottom: 'calc(var(--sab) + 0.75rem)',
           }}
           className="fixed inset-0 z-[60] flex items-start justify-center pointer-events-auto"
         >
@@ -1523,37 +1703,24 @@ export default function App() {
               </button>
             </div>
 
-            {/* Quick Page Jumper inside Phone Display Sheet */}
+            {/* Active Document Row inside Phone Display Sheet */}
             <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12">
-              <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                Jump to Page
-              </span>
-              <select
-                aria-label="Jump to page"
-                value={currentPageNumber}
-                onChange={(e) => {
-                  const targetPage = parseInt(e.target.value, 10);
-                  if (Number.isFinite(targetPage)) {
-                    setCurrentPageNumber(targetPage);
-                    setPageJumpRequest((prev) => ({
-                      pageNumber: targetPage,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }));
-                    setIsToolsMenuOpen(false);
-                  }
+              <div className="flex items-center gap-1.5 min-w-0">
+                <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span className="text-xs font-medium text-neutral-900 dark:text-white truncate">
+                  {currentDocument.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsToolsMenuOpen(false);
+                  setIsDocMenuOpen(true);
                 }}
-                className="text-xs font-mono-num font-semibold bg-transparent text-sky-700 dark:text-sky-300 focus:outline-none cursor-pointer"
+                className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline shrink-0 cursor-pointer"
               >
-                {currentDocument.pages.map((p) => (
-                  <option
-                    key={p.pageNumber}
-                    value={p.pageNumber}
-                    className="bg-white dark:bg-black text-black dark:text-white"
-                  >
-                    Page {p.pageNumber} of {currentDocument.pageCount}
-                  </option>
-                ))}
-              </select>
+                Switch
+              </button>
             </div>
 
             <div
@@ -1644,7 +1811,7 @@ export default function App() {
                     aria-label="Zoom level"
                     min={MIN_ZOOM}
                     max={MAX_ZOOM}
-                    step={5}
+                    step={1}
                     value={zoom}
                     onChange={(e) =>
                       setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
@@ -1718,6 +1885,7 @@ export default function App() {
                   setIsSearchBarOpen(false);
                   setIsOverviewOpen(false);
                   setIsImmersiveMode(true);
+                  void syncBrowserFullscreen(true);
                 }}
                 className="min-h-[42px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 cursor-pointer"
               >
@@ -1750,10 +1918,10 @@ export default function App() {
           aria-modal="true"
           aria-label="My PDFs and Folders"
           style={{
-            paddingTop: `calc(env(safe-area-inset-top, 0px) + ${env.layout.headerHeightPx + (isCompactLandscape ? 10 : 18)}px)`,
-            paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 0.75rem)',
-            paddingRight: 'calc(env(safe-area-inset-right, 0px) + 0.75rem)',
-            paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.75rem)',
+            paddingTop: `calc(var(--sat) + ${env.layout.headerHeightPx + (isCompactLandscape ? 10 : 18)}px)`,
+            paddingLeft: 'calc(var(--sal) + 0.75rem)',
+            paddingRight: 'calc(var(--sar) + 0.75rem)',
+            paddingBottom: 'calc(var(--sab) + 0.75rem)',
           }}
           className="fixed inset-0 z-[60] flex items-start justify-center pointer-events-auto"
         >
@@ -1968,8 +2136,8 @@ export default function App() {
           onClick={() => setToastMessage(null)}
           title="Click to dismiss"
           style={{
-            bottom: `calc(env(safe-area-inset-bottom, 0px) + ${env.layout.footerHeightPx + (isPhoneBar ? 16 : 22)}px)`,
-            right: 'calc(env(safe-area-inset-right, 0px) + 1rem)',
+            bottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isPhoneBar ? 16 : 22)}px)`,
+            right: 'calc(var(--sar) + 1rem)',
           }}
           className="lector-toast-enter fixed z-50 max-w-[calc(100vw-2rem)] sm:max-w-sm px-4 py-2.5 rounded-xl bg-neutral-950/95 dark:bg-sky-600/95 backdrop-blur-md text-white text-xs font-medium shadow-xl border border-white/15 dark:border-sky-400/40 cursor-pointer"
         >
@@ -2004,6 +2172,8 @@ export default function App() {
               isSearchBarOpen ||
               isOverviewOpen
             }
+            onUpdateDocumentPage={handleUpdateDocumentPage}
+            onShowToast={showToast}
           />
         </section>
       </main>

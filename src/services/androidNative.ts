@@ -26,18 +26,66 @@ export function isNativeMobileShell(): boolean {
 export async function syncAndroidStatusBar(theme: ReaderTheme): Promise<void> {
   if (!isNativeMobileShell()) return;
   try {
+    await StatusBar.setOverlaysWebView({ overlay: true });
     if (theme === 'dark') {
       await StatusBar.setStyle({ style: Style.Dark });
-      await StatusBar.setBackgroundColor({ color: '#000000' });
-    } else if (theme === 'sepia') {
-      await StatusBar.setStyle({ style: Style.Light });
-      await StatusBar.setBackgroundColor({ color: '#F4EEDC' });
     } else {
       await StatusBar.setStyle({ style: Style.Light });
-      await StatusBar.setBackgroundColor({ color: '#FFFFFF' });
+    }
+    await StatusBar.setBackgroundColor({ color: '#00000000' }).catch(
+      () => undefined
+    );
+  } catch {
+    // Ignore when StatusBar plugin is unavailable on web preview
+  }
+}
+
+export async function setNativeImmersiveFullscreen(
+  immersive: boolean
+): Promise<void> {
+  if (!isNativeMobileShell()) return;
+  try {
+    await StatusBar.setOverlaysWebView({ overlay: true });
+    if (immersive) {
+      await StatusBar.hide();
+    } else {
+      await StatusBar.show();
     }
   } catch {
     // Ignore when StatusBar plugin is unavailable on web preview
+  }
+}
+
+export async function syncBrowserFullscreen(enter: boolean): Promise<void> {
+  if (typeof document === 'undefined' || isNativeMobileShell()) return;
+  try {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const isCurrentlyFs = Boolean(
+      doc.fullscreenElement || doc.webkitFullscreenElement
+    );
+    if (enter && !isCurrentlyFs) {
+      if (typeof root.requestFullscreen === 'function') {
+        await root.requestFullscreen({ navigationUI: 'hide' }).catch(() =>
+          root.requestFullscreen()
+        );
+      } else if (typeof root.webkitRequestFullscreen === 'function') {
+        await root.webkitRequestFullscreen();
+      }
+    } else if (!enter && isCurrentlyFs) {
+      if (typeof doc.exitFullscreen === 'function') {
+        await doc.exitFullscreen();
+      } else if (typeof doc.webkitExitFullscreen === 'function') {
+        await doc.webkitExitFullscreen();
+      }
+    }
+  } catch {
+    // Ignore Fullscreen API rejections (e.g. iframe restrictions or iOS Safari)
   }
 }
 

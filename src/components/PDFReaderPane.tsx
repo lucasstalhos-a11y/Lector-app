@@ -18,6 +18,9 @@ import {
   BookOpen,
   Minimize2,
   Loader2,
+  ScanText,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import {
   StudyDocument,
@@ -47,6 +50,11 @@ import {
   getPdfProxyForDocument,
 } from '../services/pdfLoader';
 import { isParagraphCornerPageNumber } from '../services/pdfLayout';
+import {
+  analyzePageOcrContext,
+  isCanvasVisuallyBlank,
+  runLocalOcrOnPdfPage,
+} from '../services/localOcr';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   WordDefinitionSidebar,
@@ -56,13 +64,24 @@ import {
   cleanWordToken,
 } from './WordDefinitionSidebar';
 import {
+  HOVER_ENCYCLOPEDIA_DELAY_MS,
+  HOVER_PREFETCH_DELAY_MS,
+  WordSidebarMode,
+  hasPointerMovedPastDeadzone,
+  isHoverableWordToken,
+  shouldDismissSidebarOnPointerMove,
+} from '../services/hoverWordPolicy';
+import {
   classifySelectionAgainstUnderlines,
   getCleanHighlightNote,
   resolveHighlightRangesInParagraph,
   snapRangeToWordBoundaries,
 } from '../services/underlineUtils';
 import {
+  MIN_SPEED,
+  MAX_SPEED,
   snapSpeedRate,
+  stepSpeedRate,
   SPEED_SNAP_TARGETS,
   clampZoom,
   snapZoomLevel,
@@ -102,6 +121,12 @@ export interface PDFReaderPaneProps {
   isFocusDimmed?: boolean;
   onExitFocusDimmed?: () => void;
   disableGlobalShortcuts?: boolean;
+  onUpdateDocumentPage?: (
+    docId: string,
+    updatedPage: StudyPage,
+    detectedLang?: SupportedDocLang
+  ) => void | Promise<void>;
+  onShowToast?: (message: string) => void;
 }
 
 interface AnchorRect {
@@ -265,6 +290,10 @@ interface PageArticleProps {
       paragraphText?: string;
     }
   ) => void;
+  isOcrScanning?: boolean;
+  medianDocChars?: number;
+  onScanPageOcr?: (pageNumber: number) => void;
+  onAutoEnqueuePageOcr?: (pageNumber: number) => void;
 }
 
 // Limit concurrent offscreen PDF.js canvas renders so settling after zoom or fast scrolling
@@ -339,21 +368,32 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
     onTextMouseUp,
     onWordClick,
     onOpenUnderlinePopover,
+    isOcrScanning = false,
+    medianDocChars = 0,
+    onScanPageOcr,
+    onAutoEnqueuePageOcr,
   }) => {
     const isActivelyPlaying =
       activeSpeechParaId !== null && !activeSpeechIsPaused;
 
     const isExactPdfPage = Boolean(
-      page.hasExactLayout &&
-        page.pageWidth &&
+      page.pageWidth &&
         page.pageHeight &&
         page.pageWidth > 0 &&
-        page.pageHeight > 0
+        page.pageHeight > 0 &&
+        (page.hasExactLayout || Boolean(pdfProxy))
     );
 
     const exactSheetRef = useRef<HTMLDivElement | null>(null);
     const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const hasPaintedOnceRef = useRef<boolean>(false);
+    const autoContextCheckedRef = useRef<boolean>(false);
+    const pageRef = useRef(page);
+    pageRef.current = page;
+    const medianDocCharsRef = useRef(medianDocChars);
+    medianDocCharsRef.current = medianDocChars;
+    const onAutoEnqueuePageOcrRef = useRef(onAutoEnqueuePageOcr);
+    onAutoEnqueuePageOcrRef.current = onAutoEnqueuePageOcr;
     const lastRenderedSpecRef = useRef<{
       displayWidth: number;
       dpr: number;
@@ -408,6 +448,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
 
     useEffect(() => {
       hasPaintedOnceRef.current = false;
+      autoContextCheckedRef.current = false;
       lastRenderedSpecRef.current = null;
       setCanvasRendered(false);
     }, [pdfProxy, page.pageNumber]);
@@ -431,11 +472,26 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             setIsNearViewport(latest.isIntersecting);
           }
         },
-        { rootMargin: '850px 0px' }
+        { rootMargin: '1200px 0px' }
       );
       observer.observe(el);
       return () => observer.disconnect();
     }, [isExactPdfPage, pdfProxy, page.pageNumber]);
+
+    // Release far-offscreen canvas GPU backing stores so long multi-page PDFs
+    // never exhaust browser VRAM and silently blank pages to solid white.
+    useEffect(() => {
+      if (isNearViewport) return;
+      if (!hasPaintedOnceRef.current) return;
+      const visibleCanvas = pdfCanvasRef.current;
+      if (visibleCanvas) {
+        visibleCanvas.width = 0;
+        visibleCanvas.height = 0;
+      }
+      hasPaintedOnceRef.current = false;
+      lastRenderedSpecRef.current = null;
+      setCanvasRendered(false);
+    }, [isNearViewport]);
 
     useEffect(() => {
       if (!isExactPdfPage || !pdfProxy || !isNearViewport) return;
@@ -471,14 +527,19 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       const executeDoubleBufferedRender = async () => {
         const acquired = await acquirePdfRenderSlot(() => cancelled);
         if (!acquired || cancelled) return;
+        const offscreen = document.createElement('canvas');
         try {
           const pdfPage = await pdfProxy.getPage(page.pageNumber);
           if (cancelled) return;
 
+          const baseViewport = pdfPage.getViewport({ scale: 1.0 });
+          const truePageW = baseViewport.width || page.pageWidth || 595.28;
+          const truePageH = baseViewport.height || page.pageHeight || 841.89;
+
           const { renderScale, targetW, targetH } =
             computeSafeCanvasRenderDimensions(
-              page.pageWidth || 595.28,
-              page.pageHeight || 841.89,
+              truePageW,
+              truePageH,
               displayWidth,
               dpr
             );
@@ -487,7 +548,6 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
 
           // Render onto an isolated offscreen canvas so the visible canvas is NEVER wiped blank
           // or subject to PDF.js concurrent-render collisions during phone rotation or zoom.
-          const offscreen = document.createElement('canvas');
           offscreen.width = targetW;
           offscreen.height = targetH;
           const offCtx = offscreen.getContext('2d');
@@ -505,6 +565,36 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
           await task.promise;
           if (cancelled) return;
 
+          // Guard against PDFs whose display OCG layers or broken image decoders paint an all-white canvas
+          let renderedBlank = isCanvasVisuallyBlank(offscreen);
+          if (renderedBlank) {
+            offCtx.fillStyle = '#FFFFFF';
+            offCtx.fillRect(0, 0, targetW, targetH);
+            const printTask = pdfPage.render({
+              canvasContext: offCtx,
+              viewport,
+              canvas: offscreen,
+              intent: 'print',
+            } as Parameters<typeof pdfPage.render>[0]);
+            activeRenderTask = printTask;
+            await printTask.promise;
+            if (cancelled) return;
+            renderedBlank = isCanvasVisuallyBlank(offscreen);
+          }
+
+          const latestPage = pageRef.current;
+          const pageHasExtractedText = latestPage.paragraphs.some(
+            (p) => !p.isPageNumber && p.text.trim().length > 0
+          );
+
+          if (renderedBlank && pageHasExtractedText) {
+            // Keep positioned fallback text visible in dark ink instead of hiding it under a white sheet
+            hasPaintedOnceRef.current = true;
+            lastRenderedSpecRef.current = { displayWidth, dpr };
+            setCanvasRendered(false);
+            return;
+          }
+
           const visibleCanvas = pdfCanvasRef.current;
           if (!visibleCanvas) return;
           const visibleCtx = visibleCanvas.getContext('2d');
@@ -517,9 +607,30 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
           hasPaintedOnceRef.current = true;
           lastRenderedSpecRef.current = { displayWidth, dpr };
           setCanvasRendered(true);
+
+          // Automatically inspect rendered page context once to detect scanned pages,
+          // garbled font encodings, or printed ink lines missing from the native PDF text layer.
+          if (
+            !renderedBlank &&
+            !latestPage.isOcrScanned &&
+            !autoContextCheckedRef.current &&
+            onAutoEnqueuePageOcrRef.current
+          ) {
+            autoContextCheckedRef.current = true;
+            const analysis = analyzePageOcrContext(
+              offscreen,
+              latestPage,
+              medianDocCharsRef.current
+            );
+            if (analysis.needsOcr) {
+              onAutoEnqueuePageOcrRef.current(latestPage.pageNumber);
+            }
+          }
         } catch {
           // Cancelled renders leave the previously painted bitmap intact on screen
         } finally {
+          offscreen.width = 0;
+          offscreen.height = 0;
           releasePdfRenderSlot();
         }
       };
@@ -688,24 +799,12 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             <span
               key={`word-${currentIdx}`}
               id={`tts-word-${paraId}-${currentIdx}`}
+              data-para-id={paraId}
+              data-word-idx={currentIdx}
               role="button"
               tabIndex={0}
               data-start={startMs}
               data-end={endMs}
-              onMouseEnter={() => {
-                if (!isActivelyPlaying && !matchedUnderline) {
-                  schedulePrefetchWordDefinition(
-                    part,
-                    text,
-                    docTitle,
-                    280,
-                    docLang.slice(0, 2) as SupportedWordLang
-                  );
-                }
-              }}
-              onMouseLeave={() => {
-                cancelPrefetchWordDefinition();
-              }}
               onClick={(e) => {
                 if (e.currentTarget instanceof HTMLElement) {
                   e.currentTarget.blur();
@@ -822,8 +921,8 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
         ? getSkippedCitationTokenMask(para.text)
         : [];
       const parts = String(para.text || '').split(/(\s+)/);
-      const blockWidth = Math.max(0.5, layout.wPct);
-      const blockHeight = Math.max(0.4, layout.hPct);
+      const blockWidth = Math.max(0.1, layout.wPct);
+      const blockHeight = Math.max(0.1, layout.hPct);
       const fontCqw =
         ((layout.fontSizePt || 11) / (page.pageWidth || 595.28)) * 100;
       const fontCls =
@@ -945,6 +1044,8 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
           <span
             key={`word-${currentIdx}`}
             id={`tts-word-${para.id}-${currentIdx}`}
+            data-para-id={para.id}
+            data-word-idx={currentIdx}
             data-exact-pdf-word="true"
             data-has-cont={wb.cont ? 'true' : undefined}
             role="button"
@@ -954,26 +1055,12 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             style={{
               left: `${relLeft}%`,
               top: `${relTop}%`,
-              width: `${Math.max(0.5, relWidth)}%`,
-              height: `${Math.max(1, relHeight)}%`,
+              width: `${Math.max(0.1, relWidth)}%`,
+              height: `${Math.max(0.1, relHeight)}%`,
               fontSize: `${fontCqw.toFixed(3)}cqw`,
               lineHeight: 1,
               fontWeight: layout.isBold ? 700 : 400,
               fontStyle: layout.isItalic ? 'italic' : 'normal',
-            }}
-            onMouseEnter={() => {
-              if (!isActivelyPlaying && !matchedUnderline) {
-                schedulePrefetchWordDefinition(
-                  part,
-                  para.text,
-                  docTitle,
-                  280,
-                  docLang.slice(0, 2) as SupportedWordLang
-                );
-              }
-            }}
-            onMouseLeave={() => {
-              cancelPrefetchWordDefinition();
             }}
             onClick={(e) => {
               if (e.currentTarget instanceof HTMLElement) {
@@ -1012,7 +1099,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                     : 'Click to add comment or remove underline'
                   : `Click to view definition for "${part}"`
             }
-            className={`absolute flex items-center whitespace-nowrap overflow-hidden select-text cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 ${fontCls} ${overlayClass}`}
+            className={`pointer-events-auto absolute flex items-center whitespace-nowrap overflow-hidden select-text cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 ${fontCls} ${overlayClass}`}
           >
             {part}
           </span>
@@ -1027,15 +1114,33 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             <span
               key={`word-cont-${currentIdx}`}
               data-cont-for={`tts-word-${para.id}-${currentIdx}`}
+              data-para-id={para.id}
+              data-word-idx={currentIdx}
               data-exact-pdf-word="true"
-              aria-hidden="true"
+              role="button"
               style={{
                 left: `${contLeft}%`,
                 top: `${contTop}%`,
-                width: `${Math.max(0.5, contWidth)}%`,
-                height: `${Math.max(1, contHeight)}%`,
+                width: `${Math.max(0.1, contWidth)}%`,
+                height: `${Math.max(0.1, contHeight)}%`,
               }}
-              className={`pointer-events-none absolute ${overlayClass}`}
+              onClick={(e) => {
+                onWordClick(
+                  e,
+                  page.pageNumber,
+                  para.id,
+                  currentIdx,
+                  part,
+                  para.text,
+                  matchedUnderline?.highlight
+                );
+              }}
+              title={
+                isActivelyPlaying
+                  ? `Click to jump and read from "${part}"`
+                  : `Click to view definition for "${part}"`
+              }
+              className={`pointer-events-auto cursor-pointer absolute ${overlayClass}`}
             />
           );
         }
@@ -1063,7 +1168,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
               }}
               title={`Comment: ${underlineComment}`}
               aria-label="View or edit underline comment"
-              className="absolute z-10 inline-flex items-center justify-center px-1 py-0.5 rounded bg-amber-300/85 dark:bg-yellow-400/45 text-amber-950 dark:text-yellow-100 hover:bg-amber-400 transition-colors cursor-pointer select-none shadow-xs"
+              className="pointer-events-auto absolute z-10 inline-flex items-center justify-center px-1 py-0.5 rounded bg-amber-300/85 dark:bg-yellow-400/45 text-amber-950 dark:text-yellow-100 hover:bg-amber-400 transition-colors cursor-pointer select-none shadow-xs"
             >
               <MessageSquareText className="w-2.5 h-2.5" />
             </button>
@@ -1082,7 +1187,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             width: `${blockWidth}%`,
             height: `${blockHeight}%`,
           }}
-          className="absolute"
+          className="absolute pointer-events-none"
         >
           {wordElements}
         </div>
@@ -1122,7 +1227,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                   maxWidth: `${scaledSheetWidth}px`,
                 }
           }
-          className="mx-auto flex flex-col gap-1.5"
+          className="lector-page-contain mx-auto flex flex-col gap-1.5"
         >
           {/* Compact strip outside the 1-to-1 PDF frame so internal page coordinates match 100% */}
           <div
@@ -1135,18 +1240,50 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                 ? `Page ${page.pageNumber} of ${docPageCount}`
                 : `${docTitle} · Page ${page.pageNumber}/${docPageCount}`}
             </span>
-            <button
-              type="button"
-              onClick={() => onStartReadingPage(page.pageNumber)}
-              className={`inline-flex items-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
-                isPhoneViewport
-                  ? 'px-2 py-0.5 text-[10px]'
-                  : 'px-2.5 py-1 text-[11px]'
-              }`}
-            >
-              <Volume2 className={isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
-              <span>Read</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {pdfProxy && onScanPageOcr && (
+                <button
+                  type="button"
+                  disabled={isOcrScanning}
+                  onClick={() => onScanPageOcr(page.pageNumber)}
+                  title="Scan this page locally to pick up any missing or image-only text"
+                  className={`inline-flex items-center gap-1 font-medium border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
+                    isPhoneViewport
+                      ? 'px-2 py-0.5 text-[10px]'
+                      : 'px-2 py-1 text-[11px]'
+                  }`}
+                >
+                  {isOcrScanning ? (
+                    <Loader2
+                      className={`${isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'} animate-spin`}
+                    />
+                  ) : (
+                    <ScanText
+                      className={isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'}
+                    />
+                  )}
+                  <span>
+                    {isOcrScanning
+                      ? 'Scanning…'
+                      : page.paragraphs.length === 0
+                        ? 'Scan text'
+                        : 'OCR'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onStartReadingPage(page.pageNumber)}
+                className={`inline-flex items-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
+                  isPhoneViewport
+                    ? 'px-2 py-0.5 text-[10px]'
+                    : 'px-2.5 py-1 text-[11px]'
+                }`}
+              >
+                <Volume2 className={isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+                <span>Read</span>
+              </button>
+            </div>
           </div>
 
           <div
@@ -1154,7 +1291,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             style={{
               aspectRatio: `${pW} / ${pH}`,
             }}
-            className={`relative w-full rounded-md border shadow-md overflow-hidden transition-colors ${paperThemeClasses}`}
+            className={`relative w-full rounded-md border shadow-md overflow-hidden ${paperThemeClasses}`}
           >
             {pdfProxy && (
               <canvas
@@ -1384,6 +1521,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       prev.activeSearchCharStart === next.activeSearchCharStart &&
       prev.activeSearchCharEnd === next.activeSearchCharEnd &&
       prev.pageHighlights === next.pageHighlights &&
+      prev.isOcrScanning === next.isOcrScanning &&
       (prev.activeUnderlineId === next.activeUnderlineId ||
         (!prev.pageHighlights.some((h) => h.id === prev.activeUnderlineId) &&
           !next.pageHighlights.some((h) => h.id === next.activeUnderlineId)))
@@ -1409,6 +1547,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   isFocusDimmed = false,
   onExitFocusDimmed,
   disableGlobalShortcuts = false,
+  onUpdateDocumentPage,
+  onShowToast,
 }) => {
   const env = useEnvironment();
   const isCompactLandscape = env.layout.isCompactLandscape;
@@ -1425,6 +1565,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
   const [selectedWordTarget, setSelectedWordTarget] =
     useState<WordDefinitionTarget | null>(null);
+  const [wordSidebarMode, setWordSidebarMode] =
+    useState<WordSidebarMode>('pinned');
+  const selectedWordTargetRef = useRef<WordDefinitionTarget | null>(null);
+  selectedWordTargetRef.current = selectedWordTarget;
+  const wordSidebarModeRef = useRef<WordSidebarMode>('pinned');
+  wordSidebarModeRef.current = wordSidebarMode;
+  const hoverDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const hoverWordKeyRef = useRef<string | null>(null);
+  const followMeasureRafRef = useRef<number | null>(null);
   const [cuedWordTarget, setCuedWordTarget] = useState<{
     pageNumber: number;
     paragraphId: string;
@@ -1433,7 +1583,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   } | null>(null);
   const [underlinePopover, setUnderlinePopover] =
     useState<UnderlinePopoverState | null>(null);
+  const [ocrScanningPages, setOcrScanningPages] = useState<
+    Record<number, boolean>
+  >({});
   const underlinePopoverRef = useRef<HTMLDivElement | null>(null);
+  const underlinePopoverStateRef = useRef<UnderlinePopoverState | null>(null);
+  underlinePopoverStateRef.current = underlinePopover;
   const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Brief blue flash ONLY when pressing a word (disappears after ~420ms or once word is played/passed)
@@ -1445,7 +1600,17 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const zoomContentRef = useRef<HTMLDivElement | null>(null);
+  const pageColumnRef = useRef<HTMLDivElement | null>(null);
   const zoomHudRef = useRef<HTMLDivElement | null>(null);
+  const zoomLayoutMetricsRef = useRef<{
+    fitColumnBaseWidth: number;
+    effectiveAvailableWidth: number;
+    hasAnyExactPage: boolean;
+  }>({
+    fitColumnBaseWidth: 760,
+    effectiveAvailableWidth: 1024,
+    hasAnyExactPage: false,
+  });
   const committedZoomRef = useRef<number>(zoom);
   const liveZoomTargetRef = useRef<number>(zoom);
   const displayedZoomRef = useRef<number>(zoom);
@@ -1458,6 +1623,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     originY: number;
     clientX: number;
     clientY: number;
+    lockedCenterX: boolean;
   } | null>(null);
   const pendingZoomAnchorRef = useRef<{
     pageNumber: number;
@@ -1488,11 +1654,19 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     useState<PDFDocumentProxy | null>(null);
   const prevDocIdRef = useRef<string>(currentDocument.id);
 
-  // Clear stale popovers, cued word targets, and active speech when switching documents
+  // Clear stale popovers, cued word targets, hover timers, and active speech when switching documents
   useEffect(() => {
     if (prevDocIdRef.current === currentDocument.id) return;
     prevDocIdRef.current = currentDocument.id;
+    if (hoverDwellTimerRef.current !== null) {
+      clearTimeout(hoverDwellTimerRef.current);
+      hoverDwellTimerRef.current = null;
+    }
+    hoverAnchorRef.current = null;
+    hoverWordKeyRef.current = null;
+    cancelPrefetchWordDefinition();
     setSelectedWordTarget(null);
+    setWordSidebarMode('pinned');
     setCuedWordTarget(null);
     setUnderlinePopover(null);
     setPressedWordFlash(null);
@@ -1501,10 +1675,50 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     }
   }, [currentDocument.id]);
 
+  // O(1) lookup map from paragraphId -> pageNumber, full text, and whitespace-split word tokens
+  // used by delegated hover-encyclopedia tracking with zero per-word React closures.
+  const paragraphTokenLookup = useMemo(() => {
+    const map = new Map<
+      string,
+      { pageNumber: number; text: string; tokens: string[] }
+    >();
+    for (const pg of currentDocument.pages) {
+      for (const para of pg.paragraphs) {
+        const trimmed = para.text.trim();
+        map.set(para.id, {
+          pageNumber: pg.pageNumber,
+          text: para.text,
+          tokens: trimmed ? trimmed.split(/\s+/) : [],
+        });
+      }
+    }
+    return map;
+  }, [currentDocument.pages]);
+  const paragraphTokenLookupRef = useRef(paragraphTokenLookup);
+  paragraphTokenLookupRef.current = paragraphTokenLookup;
+
+  const hasAnyExactLayout = useMemo(
+    () => currentDocument.pages.some((p) => p.hasExactLayout),
+    [currentDocument.pages]
+  );
+
+  const docTextStats = useMemo(() => {
+    const counts = currentDocument.pages.map((p) =>
+      p.paragraphs
+        .filter((para) => !para.isPageNumber)
+        .reduce((sum, para) => sum + para.text.trim().length, 0)
+    );
+    const totalDocChars = counts.reduce((sum, c) => sum + c, 0);
+    const nonZero = counts.filter((c) => c > 0).sort((a, b) => a - b);
+    const medianDocChars =
+      nonZero.length > 0 ? nonZero[Math.floor(nonZero.length / 2)] : 0;
+    return { medianDocChars, totalDocChars };
+  }, [currentDocument.pages]);
+
   useEffect(() => {
     let cancelled = false;
     setActivePdfProxy(null);
-    if (!currentDocument.pages.some((p) => p.hasExactLayout)) {
+    if (!hasAnyExactLayout) {
       return;
     }
     void getPdfProxyForDocument(currentDocument.id).then((proxy) => {
@@ -1515,7 +1729,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     return () => {
       cancelled = true;
     };
-  }, [currentDocument.id, currentDocument.pages]);
+  }, [currentDocument.id, hasAnyExactLayout]);
 
   useEffect(() => {
     lastReportedPageRef.current = currentPageNumber;
@@ -1702,9 +1916,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
       }
+      if (followMeasureRafRef.current !== null) {
+        cancelAnimationFrame(followMeasureRafRef.current);
+      }
       if (pressedWordTimerRef.current !== null) {
         clearTimeout(pressedWordTimerRef.current);
       }
+      if (hoverDwellTimerRef.current !== null) {
+        clearTimeout(hoverDwellTimerRef.current);
+      }
+      cancelPrefetchWordDefinition();
       cancelFollowCamera();
     };
   }, [cancelFollowCamera]);
@@ -2084,20 +2305,32 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         setPressedWordFlash(null);
       }
 
-      // 4. Smooth follow-camera scrolling without per-word React re-renders
+      // 4. Smooth follow-camera scrolling coalesced onto next rAF to prevent read-after-write layout thrash
       if (!st.isPlaying || st.isPaused) {
         lastFollowedWordKeyRef.current = '';
+        if (followMeasureRafRef.current !== null) {
+          cancelAnimationFrame(followMeasureRafRef.current);
+          followMeasureRafRef.current = null;
+        }
         cancelFollowCameraRef.current();
       } else if (st.paragraphId && st.wordIndex >= 0) {
         const followKey = `${st.paragraphId}:${st.wordIndex}`;
         if (followKey !== lastFollowedWordKeyRef.current) {
           lastFollowedWordKeyRef.current = followKey;
           if (Date.now() - lastManualWheelMsRef.current >= 2200) {
-            scrollWordOrParagraphIntoViewRef.current(
-              st.paragraphId,
-              st.wordIndex,
-              'follow'
-            );
+            const targetParaId = st.paragraphId;
+            const targetWordIndex = st.wordIndex;
+            if (followMeasureRafRef.current !== null) {
+              cancelAnimationFrame(followMeasureRafRef.current);
+            }
+            followMeasureRafRef.current = requestAnimationFrame(() => {
+              followMeasureRafRef.current = null;
+              scrollWordOrParagraphIntoViewRef.current(
+                targetParaId,
+                targetWordIndex,
+                'follow'
+              );
+            });
           }
         }
       }
@@ -2114,13 +2347,14 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           prev.lang === st.lang &&
           prev.voice === st.voice &&
           prev.skipCitations === st.skipCitations &&
-          prev.totalWords === st.totalWords
+          prev.totalWords === st.totalWords &&
+          prev.words === st.words
         ) {
           return prev;
         }
         return {
           ...st,
-          words: [...st.words],
+          words: st.words,
         };
       });
     });
@@ -2285,7 +2519,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         if (bestPageNum !== null && bestRect) {
           pendingZoomAnchorRef.current = {
             pageNumber: bestPageNum,
-            fracX: (origin.clientX - bestRect.left) / Math.max(1, bestRect.width),
+            fracX: origin.lockedCenterX
+              ? 0.5
+              : (origin.clientX - bestRect.left) / Math.max(1, bestRect.width),
             fracY: (origin.clientY - bestRect.top) / Math.max(1, bestRect.height),
             clientX: origin.clientX,
             clientY: origin.clientY,
@@ -2360,13 +2596,41 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         isWheelZoomingRef.current = true;
         displayedZoomRef.current = committedZoomRef.current;
         const rect = contentEl.getBoundingClientRect();
-        const originX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const container = scrollContainerRef.current;
+        const containerRect = container?.getBoundingClientRect() ?? null;
+        const colRect = pageColumnRef.current?.getBoundingClientRect() ?? rect;
+        const metrics = zoomLayoutMetricsRef.current;
+        const currentlyOverflowsX = Boolean(
+          container && container.scrollWidth > container.clientWidth + 2
+        );
+        const willOverflowX =
+          metrics.hasAnyExactPage &&
+          nextTarget > 100 &&
+          metrics.fitColumnBaseWidth * (nextTarget / 100) >
+            metrics.effectiveAvailableWidth;
+
+        // Lock horizontal transform origin to page center whenever horizontal scrolling
+        // is inactive (or returning to centered fit), preventing any sideways snap on commit.
+        const lockedCenterX = !currentlyOverflowsX || !willOverflowX;
+        const centeredOriginX = colRect.left + colRect.width / 2 - rect.left;
+        const clampedCursorOriginX = Math.max(
+          colRect.left - rect.left,
+          Math.min(colRect.right - rect.left, e.clientX - rect.left)
+        );
+        const originX = lockedCenterX ? centeredOriginX : clampedCursorOriginX;
         const originY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        const anchorClientX = lockedCenterX
+          ? containerRect
+            ? containerRect.left + containerRect.width / 2
+            : colRect.left + colRect.width / 2
+          : e.clientX;
+
         zoomOriginRef.current = {
           originX,
           originY,
-          clientX: e.clientX,
+          clientX: anchorClientX,
           clientY: e.clientY,
+          lockedCenterX,
         };
         contentEl.style.transformOrigin = `${originX}px ${originY}px`;
         contentEl.style.willChange = 'transform';
@@ -2968,12 +3232,22 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const isActivelyPlaying =
         latestSpeech.isPlaying && !latestSpeech.isPaused;
 
+      // Cancel any pending hover dwell whenever the user explicitly clicks a word
+      if (hoverDwellTimerRef.current !== null) {
+        clearTimeout(hoverDwellTimerRef.current);
+        hoverDwellTimerRef.current = null;
+      }
+      hoverAnchorRef.current = null;
+      hoverWordKeyRef.current = null;
+      cancelPrefetchWordDefinition();
+
       // While TTS is actively reading, clicking any word jumps playback directly there
       if (isActivelyPlaying) {
         setUnderlinePopover(null);
         triggerBriefWordFlash(paragraphId, wordIdx);
         lastManualWheelMsRef.current = 0;
         setSelectedWordTarget(null);
+        setWordSidebarMode('pinned');
         setCuedWordTarget(null);
         const unitEntry = speechUnitLookupRef.current.get(paragraphId);
         const activeUnitId = ttsEngine.getActiveUnitId();
@@ -3046,6 +3320,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       // Smoothly bring the selected word into comfortable reading view
       scrollWordOrParagraphIntoView(paragraphId, wordIdx, 'center');
 
+      setWordSidebarMode('pinned');
       setSelectedWordTarget({
         word: cleanToken || wordToken,
         paragraphId,
@@ -3062,6 +3337,396 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     ]
   );
 
+  // Delegated 60 FPS hover-encyclopedia controller:
+  // Works anytime (playing or paused), preloads at 280ms, opens side encyclopedia at 1.7s,
+  // and dismisses immediately as soon as the mouse moves past the 6px jitter deadzone.
+  const cancelHoverDwell = useCallback(() => {
+    if (hoverDwellTimerRef.current !== null) {
+      clearTimeout(hoverDwellTimerRef.current);
+      hoverDwellTimerRef.current = null;
+    }
+    hoverWordKeyRef.current = null;
+    cancelPrefetchWordDefinition();
+  }, []);
+
+  const dismissHoverSidebar = useCallback(() => {
+    if (hoverDwellTimerRef.current !== null) {
+      clearTimeout(hoverDwellTimerRef.current);
+      hoverDwellTimerRef.current = null;
+    }
+    hoverWordKeyRef.current = null;
+    hoverAnchorRef.current = null;
+    cancelPrefetchWordDefinition();
+    if (
+      wordSidebarModeRef.current === 'hover' &&
+      selectedWordTargetRef.current !== null
+    ) {
+      setSelectedWordTarget(null);
+      setWordSidebarMode('pinned');
+    }
+  }, []);
+
+  const armHoverForWordSpan = useCallback(
+    (wordEl: HTMLElement, clientX: number, clientY: number) => {
+      const paraId = wordEl.dataset.paraId;
+      const rawIdx = wordEl.dataset.wordIdx;
+      if (!paraId || rawIdx === undefined) {
+        cancelHoverDwell();
+        return;
+      }
+      const wordIdx = Number(rawIdx);
+      if (!Number.isFinite(wordIdx) || wordIdx < 0) {
+        cancelHoverDwell();
+        return;
+      }
+
+      // Never hijack an explicitly clicked/pinned encyclopedia panel or open underline popover
+      if (
+        (selectedWordTargetRef.current !== null &&
+          wordSidebarModeRef.current === 'pinned') ||
+        underlinePopoverStateRef.current !== null
+      ) {
+        cancelHoverDwell();
+        return;
+      }
+
+      const paraInfo = paragraphTokenLookupRef.current.get(paraId);
+      const rawToken = paraInfo?.tokens[wordIdx] || '';
+      if (!paraInfo || !isHoverableWordToken(rawToken)) {
+        cancelHoverDwell();
+        return;
+      }
+
+      const wordKey = `${paraId}:${wordIdx}`;
+      if (hoverDwellTimerRef.current !== null) {
+        clearTimeout(hoverDwellTimerRef.current);
+        hoverDwellTimerRef.current = null;
+      }
+
+      hoverWordKeyRef.current = wordKey;
+      hoverAnchorRef.current = { x: clientX, y: clientY };
+
+      const docLangPrefix = currentDocLangRef.current.slice(
+        0,
+        2
+      ) as SupportedWordLang;
+      schedulePrefetchWordDefinition(
+        rawToken,
+        paraInfo.text,
+        currentDocumentRef.current.title,
+        HOVER_PREFETCH_DELAY_MS,
+        docLangPrefix
+      );
+
+      hoverDwellTimerRef.current = setTimeout(() => {
+        hoverDwellTimerRef.current = null;
+        if (hoverWordKeyRef.current !== wordKey) return;
+        if (
+          (selectedWordTargetRef.current !== null &&
+            wordSidebarModeRef.current === 'pinned') ||
+          underlinePopoverStateRef.current !== null
+        ) {
+          return;
+        }
+        const sel =
+          typeof window !== 'undefined' ? window.getSelection() : null;
+        if (sel && sel.toString().trim().length >= 2) return;
+
+        const cleanTok = cleanWordToken(rawToken) || rawToken;
+        setWordSidebarMode('hover');
+        setSelectedWordTarget({
+          word: cleanTok,
+          paragraphId: paraId,
+          pageNumber: paraInfo.pageNumber,
+          wordIdx,
+          sentenceContext: paraInfo.text,
+        });
+      }, HOVER_ENCYCLOPEDIA_DELAY_MS);
+    },
+    [cancelHoverDwell]
+  );
+
+  const handleReaderMouseOver = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.buttons !== 0) {
+        dismissHoverSidebar();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const wordEl = target?.closest<HTMLElement>(
+        '[data-para-id][data-word-idx]'
+      );
+      if (!wordEl) {
+        if (wordSidebarModeRef.current === 'hover') {
+          dismissHoverSidebar();
+        } else {
+          cancelHoverDwell();
+          hoverAnchorRef.current = null;
+        }
+        return;
+      }
+
+      const wordKey = `${wordEl.dataset.paraId}:${wordEl.dataset.wordIdx}`;
+      if (
+        wordSidebarModeRef.current === 'hover' &&
+        selectedWordTargetRef.current !== null &&
+        hoverWordKeyRef.current !== wordKey
+      ) {
+        dismissHoverSidebar();
+      }
+      if (hoverWordKeyRef.current === wordKey) {
+        return;
+      }
+      armHoverForWordSpan(wordEl, e.clientX, e.clientY);
+    },
+    [armHoverForWordSpan, cancelHoverDwell, dismissHoverSidebar]
+  );
+
+  const handleReaderMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.buttons !== 0) {
+        dismissHoverSidebar();
+        return;
+      }
+      if (
+        shouldDismissSidebarOnPointerMove(
+          wordSidebarModeRef.current,
+          selectedWordTargetRef.current !== null,
+          hoverAnchorRef.current,
+          e.clientX,
+          e.clientY
+        )
+      ) {
+        dismissHoverSidebar();
+        return;
+      }
+      // While dwelling before the 1.7s popup opens, reset dwell timer if pointer keeps moving across a word
+      if (
+        hoverDwellTimerRef.current !== null &&
+        hoverAnchorRef.current &&
+        hasPointerMovedPastDeadzone(
+          hoverAnchorRef.current.x,
+          hoverAnchorRef.current.y,
+          e.clientX,
+          e.clientY
+        )
+      ) {
+        const target = e.target as HTMLElement | null;
+        const wordEl = target?.closest<HTMLElement>(
+          '[data-para-id][data-word-idx]'
+        );
+        if (wordEl) {
+          armHoverForWordSpan(wordEl, e.clientX, e.clientY);
+        } else {
+          cancelHoverDwell();
+          hoverAnchorRef.current = null;
+        }
+      }
+    },
+    [armHoverForWordSpan, cancelHoverDwell, dismissHoverSidebar]
+  );
+
+  // Global mousemove / keydown safety net ONLY while temporary hover encyclopedia is open
+  // so moving the cursor anywhere on screen immediately dismisses the temporary hover panel.
+  const isHoverWordPreview =
+    wordSidebarMode === 'hover' && selectedWordTarget !== null;
+
+  useEffect(() => {
+    if (!isHoverWordPreview) return;
+    const onWindowMouseMove = (ev: MouseEvent) => {
+      if (
+        shouldDismissSidebarOnPointerMove(
+          wordSidebarModeRef.current,
+          selectedWordTargetRef.current !== null,
+          hoverAnchorRef.current,
+          ev.clientX,
+          ev.clientY
+        )
+      ) {
+        dismissHoverSidebar();
+      }
+    };
+    const onWindowBlur = () => dismissHoverSidebar();
+    window.addEventListener('mousemove', onWindowMouseMove, { passive: true });
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [isHoverWordPreview, dismissHoverSidebar]);
+
+  const currentDocumentRef = useRef(currentDocument);
+  currentDocumentRef.current = currentDocument;
+  const currentDocLangRef = useRef(currentDocLang);
+  currentDocLangRef.current = currentDocLang;
+  const activePdfProxyRef = useRef(activePdfProxy);
+  activePdfProxyRef.current = activePdfProxy;
+  const onUpdateDocumentPageRef = useRef(onUpdateDocumentPage);
+  onUpdateDocumentPageRef.current = onUpdateDocumentPage;
+  const docTextStatsRef = useRef(docTextStats);
+  docTextStatsRef.current = docTextStats;
+
+  const autoOcrQueueRef = useRef<number[]>([]);
+  const autoOcrHandledPagesRef = useRef<Set<number>>(new Set());
+  const autoOcrRunningRef = useRef<boolean>(false);
+  const autoOcrSessionRef = useRef<number>(0);
+
+  useEffect(() => {
+    autoOcrSessionRef.current += 1;
+    autoOcrQueueRef.current = [];
+    autoOcrHandledPagesRef.current = new Set();
+    autoOcrRunningRef.current = false;
+    setOcrScanningPages({});
+    return () => {
+      autoOcrSessionRef.current += 1;
+    };
+  }, [currentDocument.id]);
+
+  const drainAutoOcrQueue = useCallback(async () => {
+    if (autoOcrRunningRef.current) return;
+    const session = autoOcrSessionRef.current;
+    autoOcrRunningRef.current = true;
+
+    try {
+      while (
+        autoOcrSessionRef.current === session &&
+        autoOcrQueueRef.current.length > 0
+      ) {
+        const proxy = activePdfProxyRef.current;
+        const updatePage = onUpdateDocumentPageRef.current;
+        if (!proxy || !updatePage) break;
+
+        // Prioritize the queued page closest to the user's current reading position
+        const focusPage = currentPageNumberRef.current;
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < autoOcrQueueRef.current.length; i++) {
+          const dist = Math.abs(autoOcrQueueRef.current[i] - focusPage);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+          }
+        }
+        const [pageNum] = autoOcrQueueRef.current.splice(bestIdx, 1);
+        if (pageNum === undefined) continue;
+
+        const doc = currentDocumentRef.current;
+        const targetPage = doc.pages.find((p) => p.pageNumber === pageNum);
+        if (!targetPage || targetPage.isOcrScanned) continue;
+
+        setOcrScanningPages((prev) =>
+          prev[pageNum] ? prev : { ...prev, [pageNum]: true }
+        );
+
+        try {
+          const allowAutoLanguageRefine =
+            docTextStatsRef.current.totalDocChars < 120;
+          const { updatedPage, detectedLang } = await runLocalOcrOnPdfPage(
+            proxy,
+            targetPage,
+            doc.id,
+            currentDocLangRef.current,
+            { allowAutoLanguageRefine }
+          );
+          if (autoOcrSessionRef.current !== session) break;
+          if (currentDocumentRef.current.id !== doc.id) break;
+          await updatePage(doc.id, updatedPage, detectedLang);
+        } catch {
+          // Fail quietly on background auto-scan; manual OCR button remains available
+        } finally {
+          setOcrScanningPages((prev) => {
+            if (!prev[pageNum]) return prev;
+            const next = { ...prev };
+            delete next[pageNum];
+            return next;
+          });
+        }
+
+        await new Promise<void>((resolve) => setTimeout(resolve, 60));
+      }
+    } finally {
+      if (autoOcrSessionRef.current === session) {
+        autoOcrRunningRef.current = false;
+      }
+    }
+  }, []);
+
+  const handleAutoEnqueuePageOcr = useCallback(
+    (pageNum: number) => {
+      if (autoOcrHandledPagesRef.current.has(pageNum)) return;
+      autoOcrHandledPagesRef.current.add(pageNum);
+      autoOcrQueueRef.current.push(pageNum);
+      void drainAutoOcrQueue();
+    },
+    [drainAutoOcrQueue]
+  );
+
+  const handleScanPageOcr = useCallback(
+    async (pageNum: number) => {
+      if (!activePdfProxy || !onUpdateDocumentPage) return;
+      const targetPage = currentDocumentRef.current.pages.find(
+        (p) => p.pageNumber === pageNum
+      );
+      if (!targetPage) return;
+
+      autoOcrHandledPagesRef.current.add(pageNum);
+
+      let alreadyScanning = false;
+      setOcrScanningPages((prev) => {
+        if (prev[pageNum]) {
+          alreadyScanning = true;
+          return prev;
+        }
+        return { ...prev, [pageNum]: true };
+      });
+      if (alreadyScanning) return;
+
+      try {
+        onShowToast?.(`Scanning page ${pageNum} locally for missing text…`);
+        const allowAutoLanguageRefine =
+          docTextStatsRef.current.totalDocChars < 120;
+        const { updatedPage, addedWordCount, detectedLang } =
+          await runLocalOcrOnPdfPage(
+            activePdfProxy,
+            targetPage,
+            currentDocument.id,
+            currentDocLang,
+            { allowAutoLanguageRefine }
+          );
+        await onUpdateDocumentPage(
+          currentDocument.id,
+          updatedPage,
+          detectedLang
+        );
+        if (addedWordCount > 0) {
+          onShowToast?.(
+            `Recovered ${addedWordCount} missing word${addedWordCount === 1 ? '' : 's'} on page ${pageNum}.`
+          );
+        } else {
+          onShowToast?.(`All readable text on page ${pageNum} is already captured.`);
+        }
+      } catch {
+        onShowToast?.(
+          `Could not scan page ${pageNum}. Please check your connection for the first-time OCR language pack.`
+        );
+      } finally {
+        setOcrScanningPages((prev) => {
+          if (!prev[pageNum]) return prev;
+          const next = { ...prev };
+          delete next[pageNum];
+          return next;
+        });
+      }
+    },
+    [
+      activePdfProxy,
+      currentDocument.id,
+      currentDocLang,
+      onUpdateDocumentPage,
+      onShowToast,
+    ]
+  );
+
   const startReadingFromPage = useCallback(
     (pageNum: number) => {
       setSelectedWordTarget(null);
@@ -3071,9 +3736,17 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       );
       if (idx !== -1) {
         startReadingFromGlobalIndex(idx, 0, 'center');
+      } else if (activePdfProxy && onUpdateDocumentPage) {
+        void handleScanPageOcr(pageNum);
       }
     },
-    [allDocumentParagraphs, startReadingFromGlobalIndex]
+    [
+      allDocumentParagraphs,
+      startReadingFromGlobalIndex,
+      activePdfProxy,
+      onUpdateDocumentPage,
+      handleScanPageOcr,
+    ]
   );
 
   const handleTogglePlayPause = () => {
@@ -3530,10 +4203,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     hasAnyExactPage &&
     zoom > 100 &&
     scaledPageColumnWidth > effectiveAvailableWidth;
-  const effectiveDockWordInline =
-    canDockWordInline &&
-    !allowHorizontalZoomPan &&
-    scaledPageColumnWidth + 400 <= effectiveAvailableWidth;
+  zoomLayoutMetricsRef.current = {
+    fitColumnBaseWidth,
+    effectiveAvailableWidth,
+    hasAnyExactPage,
+  };
+  const sidebarPanelWidthPx = env.width >= 1536 ? 410 : 370;
+  const wordSidebarRightPx = Math.max(
+    16,
+    Math.round((env.width - scaledPageColumnWidth) / 2 - sidebarPanelWidthPx - 24)
+  );
   const isTabletPortrait = env.isTablet && env.isPortrait;
 
   return (
@@ -3564,19 +4243,25 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       <div
         ref={scrollContainerRef}
         onScroll={handleScrollContainer}
+        onMouseOver={handleReaderMouseOver}
+        onMouseMove={handleReaderMouseMove}
+        onMouseLeave={dismissHoverSidebar}
+        onPointerDown={dismissHoverSidebar}
         onWheel={() => {
           lastManualWheelMsRef.current = Date.now();
           cancelFollowCamera();
+          dismissHoverSidebar();
         }}
         onTouchMove={() => {
           lastManualWheelMsRef.current = Date.now();
           cancelFollowCamera();
+          dismissHoverSidebar();
         }}
         style={{
-          paddingTop: `calc(env(safe-area-inset-top, 0px) + ${env.layout.readerTopPaddingPx}px)`,
-          paddingBottom: `calc(env(safe-area-inset-bottom, 0px) + ${env.layout.readerBottomPaddingPx}px)`,
-          paddingLeft: `calc(env(safe-area-inset-left, 0px) + ${env.layout.readerHorizontalPaddingPx}px)`,
-          paddingRight: `calc(env(safe-area-inset-right, 0px) + ${env.layout.readerHorizontalPaddingPx}px)`,
+          paddingTop: `calc(var(--sat) + ${env.layout.readerTopPaddingPx}px)`,
+          paddingBottom: `calc(var(--sab) + ${env.layout.readerBottomPaddingPx}px)`,
+          paddingLeft: `calc(var(--sal) + ${env.layout.readerHorizontalPaddingPx}px)`,
+          paddingRight: `calc(var(--sar) + ${env.layout.readerHorizontalPaddingPx}px)`,
         }}
         className={`flex-1 min-h-0 overflow-y-auto ${
           allowHorizontalZoomPan ? 'overflow-x-auto' : 'overflow-x-hidden'
@@ -3586,25 +4271,20 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           ref={zoomContentRef}
           className={`${
             allowHorizontalZoomPan ? 'min-w-max' : 'w-full max-w-[1600px]'
-          } mx-auto flex ${
-            effectiveDockWordInline
-              ? 'flex-row items-start justify-center gap-6'
-              : allowHorizontalZoomPan
-                ? 'flex-col items-start gap-4'
-                : 'flex-col items-center gap-4'
-          } pb-12 sm:pb-16`}
+          } mx-auto flex flex-col ${
+            allowHorizontalZoomPan ? 'items-start' : 'items-center'
+          } gap-4 pb-12 sm:pb-16`}
         >
           <div
+            ref={pageColumnRef}
             style={
               allowHorizontalZoomPan
                 ? { width: `${scaledPageColumnWidth}px` }
                 : { maxWidth: `${scaledPageColumnWidth}px` }
             }
             className={`${
-              allowHorizontalZoomPan ? 'shrink-0' : 'w-full min-w-0'
-            } ${env.isPhone ? 'space-y-5' : 'space-y-8'} ${
-              effectiveDockWordInline || allowHorizontalZoomPan ? 'mx-0' : 'mx-auto'
-            }`}
+              allowHorizontalZoomPan ? 'shrink-0 mx-0' : 'w-full min-w-0 mx-auto'
+            } ${env.isPhone ? 'space-y-5' : 'space-y-8'}`}
           >
             {currentDocument.pages.map((page) => {
               const pageHighlights =
@@ -3668,6 +4348,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   onTextMouseUp={handleTextMouseUp}
                   onWordClick={handleWordClick}
                   onOpenUnderlinePopover={handleOpenUnderlinePopover}
+                  isOcrScanning={Boolean(ocrScanningPages[page.pageNumber])}
+                  medianDocChars={docTextStats.medianDocChars}
+                  onScanPageOcr={handleScanPageOcr}
+                  onAutoEnqueuePageOcr={handleAutoEnqueuePageOcr}
                 />
               );
             })}
@@ -3680,40 +4364,28 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
               aria-hidden="true"
             />
           </div>
-
-          {effectiveDockWordInline && (
-            <WordDefinitionSidebar
-              target={selectedWordTarget}
-              documentTitle={currentDocument.title}
-              docLang={currentDocLang}
-              readerTheme={readerTheme}
-              dockInline={true}
-              onClose={() => setSelectedWordTarget(null)}
-              onPlayFromWord={(paraId, wIdx) => {
-                setSelectedWordTarget(null);
-                setCuedWordTarget(null);
-                startReadingByParagraphId(paraId, wIdx, 'center');
-              }}
-            />
-          )}
         </div>
       </div>
 
-      {!effectiveDockWordInline && (
-        <WordDefinitionSidebar
-          target={selectedWordTarget}
-          documentTitle={currentDocument.title}
-          docLang={currentDocLang}
-          readerTheme={readerTheme}
-          dockInline={false}
-          onClose={() => setSelectedWordTarget(null)}
-          onPlayFromWord={(paraId, wIdx) => {
-            setSelectedWordTarget(null);
-            setCuedWordTarget(null);
-            startReadingByParagraphId(paraId, wIdx, 'center');
-          }}
-        />
-      )}
+      <WordDefinitionSidebar
+        target={selectedWordTarget}
+        documentTitle={currentDocument.title}
+        docLang={currentDocLang}
+        readerTheme={readerTheme}
+        dockInline={false}
+        anchorRightPx={wordSidebarRightPx}
+        isHoverPreview={isHoverWordPreview}
+        onClose={() => {
+          setSelectedWordTarget(null);
+          setWordSidebarMode('pinned');
+        }}
+        onPlayFromWord={(paraId, wIdx) => {
+          setSelectedWordTarget(null);
+          setWordSidebarMode('pinned');
+          setCuedWordTarget(null);
+          startReadingByParagraphId(paraId, wIdx, 'center');
+        }}
+      />
 
       {/* Anchored Underline & Comment Popover */}
       {underlinePopover && (() => {
@@ -4022,10 +4694,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           aria-modal="true"
           aria-label="Audio speed and voice settings"
           style={{
-            paddingBottom: `calc(env(safe-area-inset-bottom, 0px) + ${env.layout.footerHeightPx + (isCompactLandscape ? 14 : 24)}px)`,
-            paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 0.75rem)',
-            paddingRight: 'calc(env(safe-area-inset-right, 0px) + 0.75rem)',
-            paddingTop: 'calc(env(safe-area-inset-top, 0px) + 0.75rem)',
+            paddingBottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isCompactLandscape ? 14 : 24)}px)`,
+            paddingLeft: 'calc(var(--sal) + 0.75rem)',
+            paddingRight: 'calc(var(--sar) + 0.75rem)',
+            paddingTop: 'calc(var(--sat) + 0.75rem)',
           }}
           className="fixed inset-0 z-50 flex items-end justify-center pointer-events-auto"
         >
@@ -4061,7 +4733,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
               </button>
             </div>
 
-            {/* Speed slider */}
+            {/* Speed slider with magnetic snap detents and - / + preset buttons */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
@@ -4075,25 +4747,80 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   {formattedRateLabel}x (Reset)
                 </button>
               </div>
-              <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12">
+              <div className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12">
                 <Gauge className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <input
-                  type="range"
-                  aria-label="Playback speed"
-                  min={0.5}
-                  max={2.0}
-                  step={0.05}
-                  value={speechState.rate}
-                  onChange={(e) =>
-                    handleChangeSpeed(snapSpeedRate(parseFloat(e.target.value)))
+                <button
+                  type="button"
+                  aria-label="Decrease playback speed"
+                  disabled={speechState.rate <= MIN_SPEED + 0.001}
+                  onClick={() =>
+                    handleChangeSpeed(stepSpeedRate(speechState.rate, -1))
                   }
-                  style={
-                    {
-                      '--slider-pct': `${((speechState.rate - 0.5) / (2.0 - 0.5)) * 100}%`,
-                    } as React.CSSProperties
+                  className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <div className="relative flex items-center flex-1">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-5px] h-[3px]"
+                  >
+                    {SPEED_SNAP_TARGETS.map((target) => {
+                      const pct =
+                        ((target - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) * 100;
+                      const isActive =
+                        Math.abs(speechState.rate - target) < 0.005;
+                      return (
+                        <span
+                          key={target}
+                          style={{ left: `${pct}%` }}
+                          className={`absolute top-0 -translate-x-1/2 w-[2.5px] h-[2.5px] rounded-full transition-colors ${
+                            isActive
+                              ? 'bg-sky-600 dark:bg-sky-400'
+                              : 'bg-slate-900/25 dark:bg-white/30'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Playback speed"
+                    min={MIN_SPEED}
+                    max={MAX_SPEED}
+                    step={0.01}
+                    value={speechState.rate}
+                    onChange={(e) =>
+                      handleChangeSpeed(snapSpeedRate(parseFloat(e.target.value)))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        handleChangeSpeed(stepSpeedRate(speechState.rate, 1));
+                      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        handleChangeSpeed(stepSpeedRate(speechState.rate, -1));
+                      }
+                    }}
+                    style={
+                      {
+                        '--slider-pct': `${((speechState.rate - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) * 100}%`,
+                      } as React.CSSProperties
+                    }
+                    className="lector-slider relative z-10 w-full"
+                  />
+                </div>
+                <button
+                  type="button"
+                  aria-label="Increase playback speed"
+                  disabled={speechState.rate >= MAX_SPEED - 0.001}
+                  onClick={() =>
+                    handleChangeSpeed(stepSpeedRate(speechState.rate, 1))
                   }
-                  className="lector-slider flex-1"
-                />
+                  className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 
@@ -4190,12 +4917,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       <div
         style={{
           bottom: isCompactLandscape
-            ? 'calc(env(safe-area-inset-bottom, 0px) + 0.25rem)'
+            ? 'calc(var(--sab) + 0.25rem)'
             : isPhoneAudioBar
-              ? 'calc(env(safe-area-inset-bottom, 0px) + 0.45rem)'
-              : 'calc(env(safe-area-inset-bottom, 0px) + 0.85rem)',
-          left: 'calc(env(safe-area-inset-left, 0px) + 0.5rem)',
-          right: 'calc(env(safe-area-inset-right, 0px) + 0.5rem)',
+              ? 'calc(var(--sab) + 0.45rem)'
+              : 'calc(var(--sab) + 0.85rem)',
+          left: 'calc(var(--sal) + 0.5rem)',
+          right: 'calc(var(--sar) + 0.5rem)',
         }}
         className="pointer-events-none fixed z-40 flex justify-center [transform:translateZ(0)]"
       >
@@ -4536,15 +5263,27 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
                     <div className="h-5 w-px bg-slate-900/15 dark:bg-white/15 mx-0.5 shrink-0" />
 
-                    {/* Smooth Magnetic Speed Slider (auto homes-in on 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x) */}
+                    {/* Smooth Magnetic Speed Controls (0.5x–2x, -/+ presets, magnetic detents on 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x) */}
                     <div
-                      title={`Playback speed (${formattedRateLabel}x) — homes in on 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x or click speed to reset`}
-                      className="flex items-center gap-2 px-2 py-1 rounded-xl shrink-0"
+                      title={`Playback speed (${formattedRateLabel}x) — use -/+ buttons, drag slider (snaps to 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x), or click speed to reset`}
+                      className="flex items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
                     >
-                      <Gauge className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <Gauge className="hidden sm:block w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-0.5" />
+                      <button
+                        type="button"
+                        aria-label="Decrease playback speed"
+                        title="Slower playback speed"
+                        disabled={speechState.rate <= MIN_SPEED + 0.001}
+                        onClick={() =>
+                          handleChangeSpeed(stepSpeedRate(speechState.rate, -1))
+                        }
+                        className="w-5 h-5 inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
                       <div
                         className={`relative flex items-center ${
-                          isTabletPortrait ? 'w-16' : 'w-20 sm:w-24'
+                          isTabletPortrait ? 'w-14' : 'w-16 sm:w-22'
                         }`}
                       >
                         <div
@@ -4552,7 +5291,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                           className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
                         >
                           {SPEED_SNAP_TARGETS.map((target) => {
-                            const pct = ((target - 0.5) / (2.0 - 0.5)) * 100;
+                            const pct =
+                              ((target - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) *
+                              100;
                             const isActive =
                               Math.abs(speechState.rate - target) < 0.005;
                             return (
@@ -4571,9 +5312,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                         <input
                           type="range"
                           aria-label="Playback speed"
-                          min={0.5}
-                          max={2.0}
-                          step={0.05}
+                          min={MIN_SPEED}
+                          max={MAX_SPEED}
+                          step={0.01}
                           value={speechState.rate}
                           onChange={(e) =>
                             handleChangeSpeed(
@@ -4583,26 +5324,22 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                           onKeyDown={(e) => {
                             if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
                               e.preventDefault();
-                              const next = Math.min(
-                                2.0,
-                                Math.round((speechState.rate + 0.05) * 20) / 20
+                              handleChangeSpeed(
+                                stepSpeedRate(speechState.rate, 1)
                               );
-                              handleChangeSpeed(next);
                             } else if (
                               e.key === 'ArrowLeft' ||
                               e.key === 'ArrowDown'
                             ) {
                               e.preventDefault();
-                              const prev = Math.max(
-                                0.5,
-                                Math.round((speechState.rate - 0.05) * 20) / 20
+                              handleChangeSpeed(
+                                stepSpeedRate(speechState.rate, -1)
                               );
-                              handleChangeSpeed(prev);
                             }
                           }}
                           style={
                             {
-                              '--slider-pct': `${((speechState.rate - 0.5) / (2.0 - 0.5)) * 100}%`,
+                              '--slider-pct': `${((speechState.rate - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) * 100}%`,
                             } as React.CSSProperties
                           }
                           className="lector-slider relative z-10 w-full"
@@ -4610,10 +5347,22 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                       </div>
                       <button
                         type="button"
+                        aria-label="Increase playback speed"
+                        title="Faster playback speed"
+                        disabled={speechState.rate >= MAX_SPEED - 0.001}
+                        onClick={() =>
+                          handleChangeSpeed(stepSpeedRate(speechState.rate, 1))
+                        }
+                        className="w-5 h-5 inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
                         aria-label="Reset playback speed to 1x"
                         onClick={() => handleChangeSpeed(1.0)}
                         title="Click to reset speed to 1x"
-                        className="w-[42px] text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors"
+                        className="w-[38px] text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors shrink-0"
                       >
                         {formattedRateLabel}x
                       </button>

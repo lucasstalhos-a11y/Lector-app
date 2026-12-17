@@ -17,10 +17,15 @@ const config: CapacitorConfig = {
     webContentsDebuggingEnabled: false,
   },
   plugins: {
-    StatusBar: {
-      overlaysWebView: false,
+    SystemBars: {
+      insetsHandling: 'disable',
       style: 'DEFAULT',
-      backgroundColor: '#FFFFFF',
+      hidden: false,
+    },
+    StatusBar: {
+      overlaysWebView: true,
+      style: 'DEFAULT',
+      backgroundColor: '#00000000',
     },
   },
 };

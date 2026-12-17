@@ -124,7 +124,8 @@ export function normalizeMarginText(text: string): string {
 
 function isMarginPositioned(layout?: { yPct: number; hPct: number }): boolean {
   if (!layout) return false;
-  return layout.yPct <= 11 || layout.yPct + layout.hPct >= 87;
+  if (layout.hPct > 5.5) return false;
+  return layout.yPct <= 10 || layout.yPct + layout.hPct >= 87;
 }
 
 /**

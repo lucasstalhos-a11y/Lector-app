@@ -8,7 +8,22 @@ import type {
  * Increment whenever 2-page layout or page-number detection improves so
  * already-stored PDFs in IndexedDB automatically upgrade on next load.
  */
-export const CURRENT_PDF_LAYOUT_VERSION = 3;
+export const CURRENT_PDF_LAYOUT_VERSION = 8;
+
+/**
+ * Returns true if a PDF token contains broken/unmapped font glyphs (Unicode
+ * replacement characters, Private Use Area glyphs, or C0 control characters)
+ * indicating a missing/corrupt /ToUnicode CMap that should be recovered by OCR.
+ */
+export function isGarbledPdfToken(text: string): boolean {
+  const s = String(text || '');
+  if (!s.trim()) return false;
+  if (/\uFFFD/.test(s)) return true;
+  if (/[\uE000-\uF8FF]/.test(s)) return true;
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(s)) return true;
+  if (/\(cid:\d+\)/i.test(s)) return true;
+  return false;
+}
 
 export interface RawPdfTextItem {
   str?: string;
@@ -158,6 +173,352 @@ function classifyFont(
 }
 
 /**
+ * Estimates proportional horizontal advance weight (in em units) for a single character
+ * so splitting multi-word PDF text items into per-word bounding boxes places the yellow
+ * marker accurately over narrow ("ill", "in") and wide ("maximum", "www") words alike.
+ */
+export function estimateCharAdvanceWeight(
+  ch: string,
+  fontCategory: 'serif' | 'sans' | 'mono' = 'serif',
+  isBold: boolean = false
+): number {
+  if (!ch) return 0;
+  // Combining diacritics & invisible zero-width characters do not advance X
+  if (/^[\u0300-\u036f\u00AD\u200B\u200C\u200D\uFEFF]$/.test(ch)) {
+    return 0;
+  }
+  if (fontCategory === 'mono') {
+    return 0.6;
+  }
+  if (/\s/.test(ch)) {
+    return 0.28;
+  }
+
+  let w = 0.54;
+  if (/^[ilIj!|.,:;'`’‘¡·íìîïı]$/.test(ch)) {
+    w = 0.28;
+  } else if (/^[ftr()[\]{}/\\\-–´¨˜ˆ"”“«»1]$/.test(ch)) {
+    w = 0.36;
+  } else if (/^[ceszavxyk éèêëáàâäåã?¿*°]$/.test(ch)) {
+    w = 0.48;
+  } else if (/^[bdghnopquñóòôöõøúùûüç023456789=+<>]$/.test(ch)) {
+    w = 0.54;
+  } else if (/^[mwæœ\uFB00-\uFB02]$/.test(ch)) {
+    w = 0.82;
+  } else if (/^[BCEFJLPRSTZÉÈÇ]$/.test(ch)) {
+    w = 0.65;
+  } else if (/^[ADGHKNOQUVXYÁÀÅÄÖÑÓÚÜ]$/.test(ch)) {
+    w = 0.76;
+  } else if (/^[MW—%@&ÆŒ\uFB03-\uFB04]$/.test(ch)) {
+    w = 0.94;
+  }
+
+  return isBold ? w * 1.04 : w;
+}
+
+function estimateStringAdvanceWeight(
+  str: string,
+  fontCategory: 'serif' | 'sans' | 'mono' = 'serif',
+  isBold: boolean = false
+): number {
+  let sum = 0;
+  for (const ch of str) {
+    sum += estimateCharAdvanceWeight(ch, fontCategory, isBold);
+  }
+  return sum;
+}
+
+const MAX_CANVAS_MEASURE_CACHE = 4000;
+const canvasAdvanceCache = new Map<string, number>();
+let sharedMeasureCtx:
+  | CanvasRenderingContext2D
+  | OffscreenCanvasRenderingContext2D
+  | null
+  | undefined = undefined;
+
+function getSharedTextMeasureCtx():
+  | CanvasRenderingContext2D
+  | OffscreenCanvasRenderingContext2D
+  | null {
+  if (sharedMeasureCtx !== undefined) return sharedMeasureCtx;
+  try {
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const oc = new OffscreenCanvas(32, 32);
+      const ctx = oc.getContext('2d');
+      if (ctx) {
+        sharedMeasureCtx = ctx;
+        return ctx;
+      }
+    }
+    if (typeof document !== 'undefined') {
+      const c = document.createElement('canvas');
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        sharedMeasureCtx = ctx;
+        return ctx;
+      }
+    }
+  } catch {
+    // Headless / Node environment fallback
+  }
+  sharedMeasureCtx = null;
+  return null;
+}
+
+function buildCanvasFontSpec(
+  fontCategory: 'serif' | 'sans' | 'mono',
+  isBold: boolean,
+  isItalic: boolean,
+  styleFamily: string
+): string {
+  const style = isItalic ? 'italic ' : '';
+  const weight = isBold ? '700 ' : '400 ';
+  const cleanFamily = styleFamily
+    .replace(/["';{}]/g, '')
+    .trim();
+  const fallback =
+    fontCategory === 'mono'
+      ? '"Courier New", Courier, monospace'
+      : fontCategory === 'sans'
+        ? 'Helvetica, Arial, sans-serif'
+        : '"Times New Roman", Georgia, serif';
+  const family =
+    cleanFamily && !/^(serif|sans-serif|monospace)$/i.test(cleanFamily)
+      ? `"${cleanFamily}", ${fallback}`
+      : fallback;
+  return `${style}${weight}100px ${family}`;
+}
+
+/**
+ * Measures a string's true em advance width using a cached browser Canvas 2D
+ * font context (capturing actual glyph proportions & kerning pairs), falling
+ * back cleanly to empirical character advance weights in headless environments.
+ */
+function measureStringAdvanceEm(
+  str: string,
+  fontCategory: 'serif' | 'sans' | 'mono' = 'serif',
+  isBold: boolean = false,
+  isItalic: boolean = false,
+  styleFamily: string = ''
+): number {
+  if (!str) return 0;
+  // Strip combining marks & invisible zero-width chars so they never inflate advance
+  const stripped = str.replace(/[\u0300-\u036f\u00AD\u200B\u200C\u200D\uFEFF]/g, '');
+  if (!stripped) return 0;
+
+  const ctx = getSharedTextMeasureCtx();
+  if (ctx) {
+    const fontSpec = buildCanvasFontSpec(
+      fontCategory,
+      isBold,
+      isItalic,
+      styleFamily
+    );
+    const cacheKey = `${fontSpec}::${stripped}`;
+    const cached = canvasAdvanceCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    try {
+      ctx.font = fontSpec;
+      const measuredEm = ctx.measureText(stripped).width / 100;
+      if (Number.isFinite(measuredEm) && measuredEm > 0) {
+        if (canvasAdvanceCache.size >= MAX_CANVAS_MEASURE_CACHE) {
+          canvasAdvanceCache.clear();
+        }
+        canvasAdvanceCache.set(cacheKey, measuredEm);
+        return measuredEm;
+      }
+    } catch {
+      // Fall back to empirical table
+    }
+  }
+
+  return estimateStringAdvanceWeight(stripped, fontCategory, isBold);
+}
+
+/**
+ * Computes exact per-part horizontal offsets & widths for a PDF text item's
+ * whitespace-delimited parts, using real font glyph advance metrics, routing
+ * justified-line extra spacing (`Tw`) into inter-word/trailing spaces, and
+ * clamping extreme standalone single-word metric outliers.
+ */
+export function computeProportionalPartSpans(
+  parts: string[],
+  totalWidth: number,
+  fontH: number,
+  fontCategory: 'serif' | 'sans' | 'mono',
+  isBold: boolean,
+  isItalic: boolean = false,
+  styleFamily: string = ''
+): Array<{ offsetX: number; width: number }> {
+  const n = parts.length;
+  const spans: Array<{ offsetX: number; width: number }> = new Array(n);
+  if (n === 0) return spans;
+
+  const isSpacePart = parts.map((p) => /^\s+$/.test(p));
+  const rawWeights = parts.map((p, idx) => {
+    if (!p) return 0;
+    const w = measureStringAdvanceEm(
+      p,
+      fontCategory,
+      isBold,
+      isItalic,
+      styleFamily
+    );
+    return !isSpacePart[idx] && w <= 0 ? 0.15 : w;
+  });
+
+  let firstWordIdx = -1;
+  let lastWordIdx = -1;
+  let wordCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (parts[i] && !isSpacePart[i]) {
+      if (firstWordIdx === -1) firstWordIdx = i;
+      lastWordIdx = i;
+      wordCount++;
+    }
+  }
+
+  let inkWeight = 0;
+  let edgeSpaceWeight = 0;
+  let internalSpaceWeight = 0;
+  let internalSpaceCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (!parts[i]) continue;
+    if (!isSpacePart[i]) {
+      inkWeight += rawWeights[i];
+    } else if (i > firstWordIdx && i < lastWordIdx) {
+      internalSpaceWeight += rawWeights[i];
+      internalSpaceCount++;
+    } else {
+      edgeSpaceWeight += rawWeights[i];
+    }
+  }
+
+  const totalWeight = Math.max(
+    0.001,
+    inkWeight + edgeSpaceWeight + internalSpaceWeight
+  );
+  const naturalTotalW = totalWeight * fontH;
+
+  // Case 1: Justified multi-word PDF item where extra `Tw` width belongs in internal spaces
+  // Threshold 1.25 avoids misclassifying wide/bold display fonts (1.10-1.22x natural width)
+  const isJustifiedMultiWord =
+    fontCategory !== 'mono' &&
+    wordCount >= 2 &&
+    internalSpaceCount >= 1 &&
+    internalSpaceWeight > 0 &&
+    naturalTotalW > 0 &&
+    totalWidth > naturalTotalW * 1.25;
+
+  if (isJustifiedMultiWord) {
+    const inkScale = Math.min(1.12, totalWidth / naturalTotalW);
+    const allocatedNonInternal = (inkWeight + edgeSpaceWeight) * fontH * inkScale;
+    const remainingForInternal = Math.max(
+      internalSpaceWeight * fontH,
+      totalWidth - allocatedNonInternal
+    );
+
+    let cursor = 0;
+    for (let i = 0; i < n; i++) {
+      const part = parts[i];
+      if (!part) {
+        spans[i] = { offsetX: cursor, width: 0 };
+        continue;
+      }
+      let w: number;
+      if (isSpacePart[i] && i > firstWordIdx && i < lastWordIdx) {
+        w = (rawWeights[i] / internalSpaceWeight) * remainingForInternal;
+      } else {
+        w = rawWeights[i] * fontH * inkScale;
+      }
+      spans[i] = { offsetX: cursor, width: w };
+      cursor += w;
+    }
+
+    if (cursor > 0 && Math.abs(cursor - totalWidth) > 0.01) {
+      const corr = totalWidth / cursor;
+      for (let i = 0; i < n; i++) {
+        spans[i].offsetX *= corr;
+        spans[i].width *= corr;
+      }
+    }
+    return spans;
+  }
+
+  // Case 2: Justified single-word item with trailing/leading space (common in LaTeX/Word/InDesign PDFs
+  // where each word is emitted as `"word "` with a stretched justified trailing space!)
+  const isJustifiedSingleWordWithSpace =
+    fontCategory !== 'mono' &&
+    wordCount === 1 &&
+    edgeSpaceWeight > 0 &&
+    naturalTotalW > 0 &&
+    totalWidth > naturalTotalW * 1.22;
+
+  if (isJustifiedSingleWordWithSpace) {
+    const inkScale = Math.min(1.06, totalWidth / naturalTotalW);
+    const wordW = Math.min(totalWidth * 0.92, inkWeight * fontH * inkScale);
+    const remainingForEdge = Math.max(0, totalWidth - wordW);
+
+    let cursor = 0;
+    for (let i = 0; i < n; i++) {
+      const part = parts[i];
+      if (!part) {
+        spans[i] = { offsetX: cursor, width: 0 };
+        continue;
+      }
+      const w = isSpacePart[i]
+        ? (rawWeights[i] / edgeSpaceWeight) * remainingForEdge
+        : wordW;
+      spans[i] = { offsetX: cursor, width: w };
+      cursor += w;
+    }
+    return spans;
+  }
+
+  // Case 3: Standalone single-word item with no spaces — guard against broken PDF font `/W` tables
+  // that report wildly inflated sidebearings or collapsed italic glyph advances
+  if (
+    wordCount === 1 &&
+    edgeSpaceWeight === 0 &&
+    internalSpaceWeight === 0 &&
+    fontCategory !== 'mono' &&
+    firstWordIdx >= 0 &&
+    naturalTotalW > 0
+  ) {
+    const wordStr = parts[firstWordIdx];
+    const isAllCaps =
+      wordStr.length >= 3 &&
+      wordStr === wordStr.toUpperCase() &&
+      /[A-ZÅÄÖÉÈÑ]/.test(wordStr);
+    let fittedW = totalWidth;
+    if (!isAllCaps && wordStr.length >= 2 && totalWidth > naturalTotalW * 1.55) {
+      // Softly trim extreme phantom sidebearing/column-gap bloat
+      fittedW = Math.min(totalWidth, naturalTotalW * 1.35);
+    } else if (totalWidth < naturalTotalW * 0.62) {
+      // Gently expand severely under-reported italic/subset font boxes
+      fittedW = Math.max(totalWidth, naturalTotalW * 0.78);
+    }
+    for (let i = 0; i < n; i++) {
+      spans[i] =
+        i === firstWordIdx
+          ? { offsetX: 0, width: fittedW }
+          : { offsetX: 0, width: 0 };
+    }
+    return spans;
+  }
+
+  // Standard proportional scaling across glyphs and spaces (exact fit for normal/condensed/expanded/mono)
+  let cursor = 0;
+  for (let i = 0; i < n; i++) {
+    const w = parts[i] ? (rawWeights[i] / totalWeight) * totalWidth : 0;
+    spans[i] = { offsetX: cursor, width: w };
+    cursor += w;
+  }
+  return spans;
+}
+
+/**
  * Returns true if a short isolated string looks like a printed page number
  * (Arabic digits, decorated numbers like "- 14 -", fractions like "12 / 48",
  * labeled forms like "Page 12" / "Sida 5" / "p. 42", or Roman front-matter numerals).
@@ -193,15 +554,20 @@ export function matchesPageNumberText(rawText: string): boolean {
     return true;
   }
 
-  // 5. Lowercase/uppercase Roman front-matter page numerals (i..xcix, excluding ambiguous capital "I")
-  const romanCore = text.replace(/^[-–—·•|[\]()\s]+|[-–—·•|[\]()\s.]+$/g, '');
-  if (
-    romanCore.length >= 1 &&
-    romanCore.length <= 7 &&
-    romanCore !== 'I' &&
-    /^(?:x{0,3}(?:ix|iv|v?i{0,3})|l?x{0,3}(?:ix|iv|v?i{0,3}))$/i.test(romanCore)
-  ) {
-    return true;
+  // 5. Lowercase/uppercase Roman front-matter page numerals (i..xcix, excluding ambiguous capital "I"
+  //    and excluding punctuated prose fragments like "vi," or "¿vi?")
+  if (!/[¿¡?!,;:]/u.test(text)) {
+    const romanCore = text.replace(/^[-–—·•|[\]()\s]+|[-–—·•|[\]()\s.]+$/g, '');
+    if (
+      romanCore.length >= 1 &&
+      romanCore.length <= 7 &&
+      romanCore !== 'I' &&
+      /^(?:x{0,3}(?:ix|iv|v?i{0,3})|l?x{0,3}(?:ix|iv|v?i{0,3}))$/i.test(
+        romanCore
+      )
+    ) {
+      return true;
+    }
   }
 
   return false;
@@ -223,10 +589,19 @@ export function isParagraphCornerPageNumber(
   const rightPct = xPct + wPct;
   const centerX = xPct + wPct / 2;
 
-  if (wPct > 24) return false;
+  if (wPct > 24 || hPct > 4.8) return false;
+
+  // Guard short ambiguous Roman numerals (e.g. Spanish "vi" = "I saw", "v", "i", "x", "li")
+  // so real prose fragments at the bottom of a paragraph are never dropped.
+  const cleanCore = para.text.replace(/[^a-zA-Z0-9]/g, '');
+  const isAmbiguousRomanWord = /^[ivxl]{1,2}$/i.test(cleanCore);
+  if (isAmbiguousRomanWord && /[.,;:!?¿¡]$/.test(para.text.trim())) {
+    return false;
+  }
 
   // Bottom margin (outer corners, inner 2-up corners near 50%, or bottom center)
   if (centerY >= 84) {
+    if (isAmbiguousRomanWord && centerY < 90) return false;
     const isOuterCorner = xPct <= 20 || rightPct >= 80;
     const isBottomCenterOrInnerCorner =
       (centerX >= 36 && centerX <= 64) ||
@@ -239,6 +614,7 @@ export function isParagraphCornerPageNumber(
 
   // Top outer corners
   if (centerY <= 11 && (xPct <= 18 || rightPct >= 82)) {
+    if (isAmbiguousRomanWord && centerY > 7) return false;
     return true;
   }
 
@@ -263,9 +639,10 @@ function isCornerPageNumberSegment(
   const relCenterY =
     ((seg.yTop + seg.yBottom) / 2 - subPage.y) / Math.max(1, subPage.height);
 
-  // Guard: standalone single-letter Roman numeral ("i", "v", "x") only counts when deeply isolated in margin
+  // Guard: short ambiguous Roman numerals ("i", "v", "x", "vi", "li", etc. — e.g. Spanish "vi" = "I saw")
+  // only count as page numbers when deeply isolated in the page margin outside the main body
   const cleanCore = seg.text.replace(/[^a-zA-Z0-9]/g, '');
-  const isSingleRomanChar = /^[ivx]$/i.test(cleanCore);
+  const isAmbiguousRomanWord = /^[ivxl]{1,2}$/i.test(cleanCore);
 
   // 1. Bottom corners of this page / sub-page (bottom-left or bottom-right)
   const inBottomCornerBand = relCenterY >= 0.80;
@@ -274,7 +651,7 @@ function isCornerPageNumberSegment(
     seg.yTop >= bodyMaxY - seg.fontH * 1.15 || relCenterY >= 0.87;
 
   if (inBottomCornerBand && inLeftOrRightCorner && nearOrBelowBodyBottom) {
-    if (isSingleRomanChar) {
+    if (isAmbiguousRomanWord) {
       return relCenterY >= 0.86 && seg.yTop >= bodyMaxY + seg.fontH * 0.5;
     }
     return true;
@@ -287,7 +664,7 @@ function isCornerPageNumberSegment(
     seg.yTop >= bodyMaxY - 2 || relCenterY >= 0.90;
 
   if (inBottomCenterBand && inCenterFooter && strictlyBelowBody) {
-    if (isSingleRomanChar) {
+    if (isAmbiguousRomanWord) {
       return relCenterY >= 0.88 && seg.yTop >= bodyMaxY + seg.fontH * 0.6;
     }
     return true;
@@ -299,7 +676,12 @@ function isCornerPageNumberSegment(
   const nearOrAboveBodyTop =
     seg.yBottom <= bodyMinY + seg.fontH * 0.8 || relCenterY <= 0.08;
 
-  if (inTopCornerBand && inTopCornerX && nearOrAboveBodyTop && !isSingleRomanChar) {
+  if (
+    inTopCornerBand &&
+    inTopCornerX &&
+    nearOrAboveBodyTop &&
+    !isAmbiguousRomanWord
+  ) {
     return true;
   }
 
@@ -337,12 +719,15 @@ function extractAtomicTokens(
     width: number;
     fontH: number;
     fontCategory: 'serif' | 'sans' | 'mono';
+    styleFamily: string;
     isBold: boolean;
     isItalic: boolean;
     isVerticalRotated: boolean;
   }
 
   const rawNorm: RawNorm[] = [];
+
+  const viewportScale = m ? Math.hypot(m[0] || 0, m[1] || 0) || 1 : 1;
 
   for (const item of items) {
     if (!item || typeof item.str !== 'string') continue;
@@ -358,17 +743,22 @@ function extractAtomicTokens(
       ? multiplyTransform(m, tr)
       : [tr[0], -tr[1], tr[2], -tr[3], tr[4], pageHeight - tr[5]];
 
-    const vx = ctm[4];
+    const rawVx = ctm[4];
     const vy = ctm[5];
-    const isVerticalRotated = Math.abs(ctm[1]) > Math.abs(ctm[0]) * 1.5;
+    // Only treat truly ~90°/270° rotated glyphs as vertical (never tilted/skewed scans)
+    const isVerticalRotated = Math.abs(ctm[1]) > Math.abs(ctm[0]) * 2.0;
 
     const scaleY = Math.hypot(ctm[2] || 0, ctm[3] || 0);
     const scaleX = Math.hypot(ctm[0] || 0, ctm[1] || 0);
+    const scaledItemH =
+      typeof item.height === 'number' && item.height > 0
+        ? item.height * viewportScale
+        : 0;
     const fontH = Math.max(
       4.5,
       Math.abs(
-        typeof item.height === 'number' && item.height > 0
-          ? item.height
+        scaledItemH > 0
+          ? scaledItemH
           : scaleY > 0
             ? scaleY
             : scaleX > 0
@@ -378,9 +768,16 @@ function extractAtomicTokens(
     );
 
     // Only trust item.width when strictly positive; rotated/OCR PDFs sometimes emit width=0
-    const rawW = typeof item.width === 'number' && item.width > 0 ? item.width : 0;
+    const rawW =
+      typeof item.width === 'number' && item.width > 0
+        ? item.width * viewportScale
+        : 0;
     const estWidth =
       rawW > 0 ? rawW : Math.max(fontH * 0.45, rawStr.length * fontH * 0.48);
+
+    // If horizontal text has a negative X-advance (180° flipped / mirrored CTM), shift origin left
+    const vx =
+      !isVerticalRotated && ctm[0] < -0.5 ? rawVx - estWidth : rawVx;
 
     const fontName = String(item.fontName || '');
     const styleFamily = String(
@@ -392,29 +789,59 @@ function extractAtomicTokens(
       str: rawStr,
       vx,
       baselineY: vy,
-      yTop: vy - fontH * 0.85,
+      yTop: vy - fontH * 0.84,
       width: estWidth,
       fontH,
       fontCategory: fontInfo.fontCategory,
+      styleFamily,
       isBold: fontInfo.isBold,
       isItalic: fontInfo.isItalic,
       isVerticalRotated,
     });
   }
 
-  // Isolate 90°/270° rotated margin stamps (e.g. arXiv vertical sidebars)
+  // Only drop narrow 90°/270° outer-edge margin stamps (e.g. arXiv vertical sidebars)
+  // when upright horizontal prose is the overwhelming majority (>= 80% of characters).
+  // Never discard vertical/rotated body text just because a single page number is horizontal.
   const horizontalItems = rawNorm.filter((it) => !it.isVerticalRotated);
-  const workingItems = horizontalItems.length > 0 ? horizontalItems : rawNorm;
+  const verticalItems = rawNorm.filter((it) => it.isVerticalRotated);
+  let workingItems: RawNorm[] = rawNorm;
+  if (horizontalItems.length > 0 && verticalItems.length > 0) {
+    const horizChars = horizontalItems.reduce(
+      (sum, it) => sum + it.str.trim().length,
+      0
+    );
+    const vertChars = verticalItems.reduce(
+      (sum, it) => sum + it.str.trim().length,
+      0
+    );
+    const totalChars = Math.max(1, horizChars + vertChars);
+    if (horizChars / totalChars >= 0.8) {
+      workingItems = rawNorm.filter((it) => {
+        if (!it.isVerticalRotated) return true;
+        const inOuterEdgeMargin =
+          it.vx < pageWidth * 0.08 || it.vx > pageWidth * 0.92;
+        return !inOuterEdgeMargin;
+      });
+    }
+  }
 
   const tokens: AtomicToken[] = [];
   for (let itemIdx = 0; itemIdx < workingItems.length; itemIdx++) {
     const it = workingItems[itemIdx];
     const s = it.str;
-    const totalLen = Math.max(1, s.length);
     const startsWithSpace = /^\s/.test(s);
     const endsWithSpace = /\s$/.test(s);
     const parts = s.split(/(\s+)/);
-    let charPos = 0;
+    const partSpans = computeProportionalPartSpans(
+      parts,
+      it.width,
+      it.fontH,
+      it.fontCategory,
+      it.isBold,
+      it.isItalic,
+      it.styleFamily
+    );
 
     // Track first and last non-whitespace part indices so leadingSpace/trailingSpace stay exact
     const nonSpaceIndices: number[] = [];
@@ -430,13 +857,13 @@ function extractAtomicTokens(
     for (let pi = 0; pi < parts.length; pi++) {
       const part = parts[pi];
       if (!part) continue;
-      const partLen = part.length;
       if (/^\s+$/.test(part)) {
-        prevWhitespaceLen = partLen;
+        prevWhitespaceLen = part.length;
       } else {
-        const x = it.vx + (charPos / totalLen) * it.width;
-        const w = Math.max(2, (partLen / totalLen) * it.width);
-        const h = it.fontH * 1.15;
+        const span = partSpans[pi];
+        const x = it.vx + span.offsetX;
+        const w = Math.max(1.8, span.width);
+        const h = it.fontH * 1.12;
         tokens.push({
           text: part,
           x,
@@ -455,19 +882,19 @@ function extractAtomicTokens(
         });
         prevWhitespaceLen = 0;
       }
-      charPos += partLen;
     }
   }
 
-  // Filter out completely off-canvas phantom OCR artifacts far outside page bounds
+  // Filter out completely off-canvas phantom OCR artifacts far outside page bounds,
+  // while never dropping real content on PDFs with unusual CropBox offsets.
   const inBounds = tokens.filter(
     (t) =>
-      t.right > -pageWidth * 0.08 &&
-      t.x < pageWidth * 1.08 &&
-      t.yBottom > -pageHeight * 0.08 &&
-      t.yTop < pageHeight * 1.08
+      t.right > -pageWidth * 0.15 &&
+      t.x < pageWidth * 1.15 &&
+      t.yBottom > -pageHeight * 0.15 &&
+      t.yTop < pageHeight * 1.15
   );
-  return inBounds.length > 0 ? inBounds : tokens;
+  return inBounds.length >= Math.ceil(tokens.length * 0.5) ? inBounds : tokens;
 }
 
 function getMedianFontHeightFromTokens(tokens: AtomicToken[]): number {
@@ -494,8 +921,15 @@ function clusterTokensByY(
   for (const tok of sorted) {
     const last = clusters[clusters.length - 1];
     if (last) {
-      const tol = Math.max(2.4, Math.min(medianFontH, tok.fontH) * 0.44);
+      // Allow slight inline baseline variation (superscripts, small caps, OCR jitter)
+      // while staying strictly below half a line height so adjacent lines never merge.
+      const tol = Math.max(
+        2.8,
+        Math.min(medianFontH * 0.46, Math.max(medianFontH, tok.fontH) * 0.46)
+      );
       if (Math.abs(tok.baselineY - last.baselineY) <= tol) {
+        const n = last.tokens.length;
+        last.baselineY = (last.baselineY * n + tok.baselineY) / (n + 1);
         last.tokens.push(tok);
         if (tok.yTop < last.yTop) last.yTop = tok.yTop;
         if (tok.yBottom > last.yBottom) last.yBottom = tok.yBottom;
@@ -1012,10 +1446,439 @@ function collectGutterCandidates(
   return deduped;
 }
 
+interface TableColumnTrack {
+  minX: number;
+  maxRight: number;
+  segs: VisualSegment[];
+}
+
+function clusterSegmentsIntoPhysicalRows(
+  segs: VisualSegment[],
+  medianFontH: number
+): VisualSegment[][] {
+  if (segs.length === 0) return [];
+  const sorted = [...segs].sort((a, b) => a.yTop - b.yTop || a.x - b.x);
+  const yTol = Math.max(3.5, medianFontH * 0.58);
+  const rows: { yTop: number; yBottom: number; segs: VisualSegment[] }[] = [];
+
+  for (const seg of sorted) {
+    let matchedRow: (typeof rows)[number] | null = null;
+    for (let i = rows.length - 1; i >= Math.max(0, rows.length - 4); i--) {
+      const r = rows[i];
+      const topDiff = Math.abs(seg.yTop - r.yTop);
+      const overlap =
+        Math.min(seg.yBottom, r.yBottom) - Math.max(seg.yTop, r.yTop);
+      const minH = Math.max(1, Math.min(seg.fontH, r.yBottom - r.yTop));
+      if (topDiff <= yTol || overlap >= minH * 0.45) {
+        matchedRow = r;
+        break;
+      }
+    }
+    if (matchedRow) {
+      matchedRow.segs.push(seg);
+      matchedRow.yTop = Math.min(matchedRow.yTop, seg.yTop);
+      matchedRow.yBottom = Math.max(matchedRow.yBottom, seg.yBottom);
+    } else {
+      rows.push({ yTop: seg.yTop, yBottom: seg.yBottom, segs: [seg] });
+    }
+  }
+
+  return rows.map((r) => r.segs.sort((a, b) => a.x - b.x));
+}
+
+function discoverTableColumnTracks(
+  segs: VisualSegment[],
+  medianFontH: number
+): TableColumnTrack[] {
+  if (segs.length === 0) return [];
+  const sortedByX = [...segs].sort((a, b) => a.x - b.x || a.right - b.right);
+  const mergeGap = Math.max(5.5, medianFontH * 0.72);
+  const tracks: TableColumnTrack[] = [];
+
+  for (const seg of sortedByX) {
+    const last = tracks[tracks.length - 1];
+    if (last && seg.x <= last.maxRight + mergeGap) {
+      last.minX = Math.min(last.minX, seg.x);
+      last.maxRight = Math.max(last.maxRight, seg.right);
+      last.segs.push(seg);
+    } else {
+      tracks.push({
+        minX: seg.x,
+        maxRight: seg.right,
+        segs: [seg],
+      });
+    }
+  }
+
+  return tracks;
+}
+
+function isTabularValueLikeText(text: string): boolean {
+  const s = (text || '').trim();
+  if (!s) return false;
+  if (
+    /^[$€£¥+\-±<>≤≥~≈(]?\d[\d.,\s/–—-]*[)%°a-zA-Z]*$/.test(s) ||
+    /\d+(?:[.,]\d+)?\s*(?:%|mmHg|kPa|mg|µg|ug|kg|g|ml|mL|dL|L|cm|mm|km|ms|Hz|kHz|kcal|kJ|°C|°F|mol|mmol|mEq|bpm|yr|yrs|years?|mo|months?|days?|hrs?|h|min|s)\b/i.test(
+      s
+    ) ||
+    /^(?:p\s*[<=>≤≥]\s*0?[.,]\d+|n\s*=\s*\d+|r\s*=\s*[-+]?0?[.,]\d+|N\/A|n\/a|NA|—|–|-|\+|\+\/-|±|Yes|No|Ja|Nej|S[ií]|True|False)$/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  const tokens = s.split(/\s+/);
+  if (tokens.length <= 4 && (s.match(/\d+/g) || []).length >= 2) {
+    return true;
+  }
+  return false;
+}
+
+function evaluateTableBand(
+  band: VisualSegment[],
+  above: VisualSegment[],
+  regionWidth: number,
+  medianFontH: number
+): { isTable: boolean; tracks: TableColumnTrack[] } {
+  const physicalRows = clusterSegmentsIntoPhysicalRows(band, medianFontH);
+  if (physicalRows.length < 2) {
+    return { isTable: false, tracks: [] };
+  }
+
+  const multiCellRows = physicalRows.filter((r) => r.length >= 2);
+  if (multiCellRows.length < 2) {
+    return { isTable: false, tracks: [] };
+  }
+
+  const tracks = discoverTableColumnTracks(
+    multiCellRows.flat(),
+    medianFontH
+  );
+  if (tracks.length < 2) {
+    return { isTable: false, tracks: [] };
+  }
+
+  // Check if a Table / Tabell / Tabla / Tabella caption sits right above this band
+  const bandTopY = Math.min(...band.map((s) => s.yTop));
+  let hasTableCaptionAbove = false;
+  for (let i = above.length - 1; i >= Math.max(0, above.length - 3); i--) {
+    const prev = above[i];
+    if (bandTopY - prev.yBottom > medianFontH * 6) break;
+    if (
+      /^(?:table|tabell|tabla|tabella|tab\.)\s*(?:\d+|[A-Z]\d*)\b/i.test(
+        prev.text.trim()
+      )
+    ) {
+      hasTableCaptionAbove = true;
+      break;
+    }
+  }
+
+  const totalTokens = band.reduce((acc, s) => acc + s.tokens.length, 0);
+  const avgTokensPerSeg = totalTokens / Math.max(1, band.length);
+  const pairedRowRatio = multiCellRows.length / physicalRows.length;
+
+  let maxColNumericRatio = 0;
+  let proseWrapPairs = 0;
+  let totalConsecutivePairs = 0;
+
+  for (const track of tracks) {
+    const colSegs = [...track.segs].sort((a, b) => a.yTop - b.yTop);
+    const numCount = colSegs.filter((s) => isTabularValueLikeText(s.text)).length;
+    const numRatio = numCount / Math.max(1, colSegs.length);
+    if (numRatio > maxColNumericRatio) {
+      maxColNumericRatio = numRatio;
+    }
+
+    for (let i = 0; i < colSegs.length - 1; i++) {
+      const a = colSegs[i];
+      const b = colSegs[i + 1];
+      const step = b.baselineY - a.baselineY;
+      if (step <= 0) continue;
+      totalConsecutivePairs++;
+      const aW = a.right - a.x;
+      const continuesSentence =
+        !/[.!?:;]$/.test(a.text.trim()) &&
+        (a.text.trim().endsWith('-') || /^[a-zåäöà-öø-ÿ]/.test(b.text.trim()));
+      if (
+        step <= Math.max(a.fontH, b.fontH) * 1.58 &&
+        continuesSentence &&
+        a.tokens.length >= 4 &&
+        aW >= regionWidth * 0.24
+      ) {
+        proseWrapPairs++;
+      }
+    }
+  }
+
+  const proseWrapRatio =
+    totalConsecutivePairs > 0 ? proseWrapPairs / totalConsecutivePairs : 0;
+
+  const firstMultiRow = multiCellRows[0];
+  const restMultiSegs = multiCellRows.slice(1).flat();
+  const hasBoldHeaderRow =
+    firstMultiRow.length >= 2 &&
+    firstMultiRow.every((s) => s.isBold) &&
+    restMultiSegs.some((s) => !s.isBold);
+
+  // 3+ column aligned grid inside a single sub-page -> table unless clearly 3-column wrapped prose
+  if (tracks.length >= 3) {
+    const looksLikeThreeColProse =
+      proseWrapRatio >= 0.35 &&
+      maxColNumericRatio < 0.2 &&
+      avgTokensPerSeg > 4.5 &&
+      !hasTableCaptionAbove &&
+      !hasBoldHeaderRow;
+    return { isTable: !looksLikeThreeColProse, tracks };
+  }
+
+  // 2-column grid: carefully separate 2-column tables from 2-column academic prose
+  const col0W = tracks[0].maxRight - tracks[0].minX;
+  const col1W = tracks[1].maxRight - tracks[1].minX;
+  const col0AvgTok =
+    tracks[0].segs.reduce((a, s) => a + s.tokens.length, 0) /
+    Math.max(1, tracks[0].segs.length);
+  const col1AvgTok =
+    tracks[1].segs.reduce((a, s) => a + s.tokens.length, 0) /
+    Math.max(1, tracks[1].segs.length);
+
+  // Asymmetric 2-column table (e.g. narrow Label/Key column + wide Description column)
+  const asymmetricKeyValTable =
+    ((col0W < regionWidth * 0.28 &&
+      col0AvgTok <= 3.2 &&
+      col1W > regionWidth * 0.36) ||
+      (col1W < regionWidth * 0.28 &&
+        col1AvgTok <= 3.2 &&
+        col0W > regionWidth * 0.36)) &&
+    pairedRowRatio >= 0.45;
+
+  if (
+    proseWrapRatio >= 0.26 &&
+    maxColNumericRatio < 0.35 &&
+    !asymmetricKeyValTable &&
+    !hasTableCaptionAbove
+  ) {
+    return { isTable: false, tracks };
+  }
+
+  const isTwoColTable =
+    (hasTableCaptionAbove && pairedRowRatio >= 0.5) ||
+    (maxColNumericRatio >= 0.45 && pairedRowRatio >= 0.55) ||
+    asymmetricKeyValTable ||
+    (hasBoldHeaderRow &&
+      pairedRowRatio >= 0.65 &&
+      avgTokensPerSeg <= 4.4 &&
+      proseWrapRatio < 0.16) ||
+    (avgTokensPerSeg <= 3.2 &&
+      pairedRowRatio >= 0.7 &&
+      proseWrapRatio < 0.12);
+
+  return { isTable: isTwoColTable, tracks };
+}
+
+function assignSegmentToTrack(
+  seg: VisualSegment,
+  tracks: TableColumnTrack[]
+): number {
+  const overlapping: number[] = [];
+  for (let c = 0; c < tracks.length; c++) {
+    const tr = tracks[c];
+    const ov = Math.min(seg.right, tr.maxRight) - Math.max(seg.x, tr.minX);
+    if (ov > 1) {
+      overlapping.push(c);
+    }
+  }
+  if (overlapping.length >= 2) {
+    // Spans multiple columns (e.g. full-width group subheader row inside the table)
+    return -1;
+  }
+  if (overlapping.length === 1) {
+    return overlapping[0];
+  }
+  // Nearest column center fallback
+  const segMid = (seg.x + seg.right) / 2;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let c = 0; c < tracks.length; c++) {
+    const trMid = (tracks[c].minX + tracks[c].maxRight) / 2;
+    const d = Math.abs(segMid - trMid);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = c;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Orders a detected table band in natural row-by-row, left-to-right reading order,
+ * grouping multi-line wrapped cells inside their logical row and assigning unique
+ * per-cell `regionId`s so adjacent columns or rows never accidentally merge.
+ */
+function orderTableBandRowMajor(
+  band: VisualSegment[],
+  tracks: TableColumnTrack[],
+  regionId: string,
+  medianFontH: number
+): VisualSegment[] {
+  const physicalRows = clusterSegmentsIntoPhysicalRows(band, medianFontH);
+
+  interface LogicalTableRow {
+    isSpanning: boolean;
+    spanningSegs: VisualSegment[];
+    cells: Map<number, VisualSegment[]>;
+    lastYBottom: number;
+    lastBaselineByCol: Map<number, number>;
+    primaryColCount: number;
+  }
+
+  const logicalRows: LogicalTableRow[] = [];
+
+  for (const physRow of physicalRows) {
+    const assigned = physRow.map((seg) => ({
+      seg,
+      colIdx: assignSegmentToTrack(seg, tracks),
+    }));
+
+    const isSpanningRow =
+      assigned.length === 1 && assigned[0].colIdx === -1;
+    const rowYTop = Math.min(...physRow.map((s) => s.yTop));
+    const rowYBottom = Math.max(...physRow.map((s) => s.yBottom));
+
+    const prevRow = logicalRows[logicalRows.length - 1];
+    let isContinuationOfPrevRow = false;
+
+    if (!isSpanningRow && prevRow && !prevRow.isSpanning) {
+      const hasCol0 = assigned.some((a) => a.colIdx === 0);
+      const prevHasCol0 = prevRow.cells.has(0);
+      const allColsExistInPrev = assigned.every(
+        (a) => a.colIdx >= 0 && prevRow.cells.has(a.colIdx)
+      );
+
+      // Compute tightest baseline step from the matching column(s) in prevRow
+      let minColBaselineStep = Infinity;
+      for (const a of assigned) {
+        const prevBase = prevRow.lastBaselineByCol.get(a.colIdx);
+        if (prevBase !== undefined) {
+          minColBaselineStep = Math.min(
+            minColBaselineStep,
+            a.seg.baselineY - prevBase
+          );
+        }
+      }
+      const verticalGap = rowYTop - prevRow.lastYBottom;
+      const tightLeading =
+        minColBaselineStep <= medianFontH * 1.62 ||
+        verticalGap <= medianFontH * 0.62;
+
+      if (allColsExistInPrev && tightLeading) {
+        if (!hasCol0 && prevHasCol0) {
+          // Col 0 is empty while a descriptive column wrapped onto the next line
+          isContinuationOfPrevRow = true;
+        } else if (
+          hasCol0 &&
+          assigned.length < prevRow.primaryColCount &&
+          minColBaselineStep <= medianFontH * 1.45
+        ) {
+          // Col 0 itself wrapped tightly onto a second line (e.g. lowercase continuation)
+          // while data columns stayed single-line
+          const col0Item = assigned.find((a) => a.colIdx === 0);
+          const prevCol0Segs = prevRow.cells.get(0);
+          const prevCol0Last = prevCol0Segs?.[prevCol0Segs.length - 1];
+          if (
+            col0Item &&
+            prevCol0Last &&
+            (/^[a-zåäöà-öø-ÿ(]/.test(col0Item.seg.text.trim()) ||
+              /[-,/]$/.test(prevCol0Last.text.trim()))
+          ) {
+            isContinuationOfPrevRow = true;
+          }
+        }
+      }
+    }
+
+    if (isContinuationOfPrevRow && prevRow) {
+      for (const a of assigned) {
+        const list = prevRow.cells.get(a.colIdx);
+        if (list) {
+          list.push(a.seg);
+        } else {
+          prevRow.cells.set(a.colIdx, [a.seg]);
+        }
+        prevRow.lastBaselineByCol.set(a.colIdx, a.seg.baselineY);
+      }
+      prevRow.lastYBottom = Math.max(prevRow.lastYBottom, rowYBottom);
+    } else if (isSpanningRow) {
+      logicalRows.push({
+        isSpanning: true,
+        spanningSegs: physRow,
+        cells: new Map(),
+        lastYBottom: rowYBottom,
+        lastBaselineByCol: new Map(),
+        primaryColCount: 1,
+      });
+    } else {
+      const cells = new Map<number, VisualSegment[]>();
+      const lastBaselineByCol = new Map<number, number>();
+      for (const a of assigned) {
+        const col = a.colIdx >= 0 ? a.colIdx : 0;
+        const existing = cells.get(col);
+        if (existing) existing.push(a.seg);
+        else cells.set(col, [a.seg]);
+        lastBaselineByCol.set(col, a.seg.baselineY);
+      }
+      logicalRows.push({
+        isSpanning: false,
+        spanningSegs: [],
+        cells,
+        lastYBottom: rowYBottom,
+        lastBaselineByCol,
+        primaryColCount: cells.size,
+      });
+    }
+  }
+
+  const ordered: VisualSegment[] = [];
+  for (let r = 0; r < logicalRows.length; r++) {
+    const row = logicalRows[r];
+    if (row.isSpanning) {
+      const minX = Math.min(...row.spanningSegs.map((s) => s.x));
+      const maxR = Math.max(...row.spanningSegs.map((s) => s.right));
+      ordered.push(
+        ...tagRegion(
+          row.spanningSegs,
+          `${regionId}/tbl-r${r}-span`,
+          minX,
+          Math.max(20, maxR - minX)
+        )
+      );
+      continue;
+    }
+
+    for (let c = 0; c < tracks.length; c++) {
+      const cellSegs = row.cells.get(c);
+      if (!cellSegs || cellSegs.length === 0) continue;
+      cellSegs.sort((a, b) => a.yTop - b.yTop || a.x - b.x);
+      const tr = tracks[c];
+      ordered.push(
+        ...tagRegion(
+          cellSegs,
+          `${regionId}/tbl-r${r}-c${c}`,
+          tr.minX,
+          Math.max(20, tr.maxRight - tr.minX)
+        )
+      );
+    }
+  }
+
+  return ordered;
+}
+
 /**
  * Recursively orders visual line segments using X-Y column-gutter detection so multi-column
  * academic papers and 2-column sub-pages follow true visual reading order
- * (Column 1 top-to-bottom, then Column 2 top-to-bottom).
+ * (Column 1 top-to-bottom, then Column 2 top-to-bottom), while embedded tables follow
+ * natural row-by-row, left-to-right cell reading order.
  */
 function orderSegmentsByColumns(
   segments: VisualSegment[],
@@ -1036,7 +1899,7 @@ function orderSegmentsByColumns(
     return tagRegion(byY, regionId, regionX, regionWidth);
   }
 
-  const candidates = collectGutterCandidates(byY, minX, maxX, 0.22, 0.78);
+  const candidates = collectGutterCandidates(byY, minX, maxX, 0.16, 0.84);
   const gutterHalf = Math.max(3.2, Math.min(6, medianFontH * 0.5));
 
   interface ColumnSplit {
@@ -1071,8 +1934,9 @@ function orderSegmentsByColumns(
       (leftSegs.length >= 3 && rightSegs.length >= 3) ||
       (leftSegs.length >= 2 &&
         rightSegs.length >= 2 &&
-        hasProseWidth &&
-        verticalOverlap > 0);
+        verticalOverlap > 0 &&
+        (hasProseWidth ||
+          Math.abs(leftTop - rightTop) <= Math.max(6, medianFontH * 0.75)));
 
     if (!isValidColumnBand) return;
 
@@ -1116,6 +1980,15 @@ function orderSegmentsByColumns(
   }
 
   if (!bestSplit) {
+    const fallbackTable = evaluateTableBand(byY, [], regionWidth, medianFontH);
+    if (fallbackTable.isTable) {
+      return orderTableBandRowMajor(
+        byY,
+        fallbackTable.tracks,
+        regionId,
+        medianFontH
+      );
+    }
     return tagRegion(byY, regionId, regionX, regionWidth);
   }
 
@@ -1127,8 +2000,44 @@ function orderSegmentsByColumns(
   );
   const below = byY.slice(resolvedSplit.bandEndIdx + 1);
 
-  const leftCol = band.filter((s) => s.right <= resolvedSplit.gutterX);
-  const rightCol = band.filter((s) => s.x >= resolvedSplit.gutterX);
+  // If this multi-column band is a structured table, read strictly row-by-row, left-to-right
+  // instead of splitting into column-by-column reading order.
+  const tableCheck = evaluateTableBand(band, above, regionWidth, medianFontH);
+  if (tableCheck.isTable) {
+    return [
+      ...orderSegmentsByColumns(
+        above,
+        regionX,
+        regionWidth,
+        `${regionId}/top`,
+        medianFontH
+      ),
+      ...orderTableBandRowMajor(
+        band,
+        tableCheck.tracks,
+        `${regionId}/table`,
+        medianFontH
+      ),
+      ...orderSegmentsByColumns(
+        below,
+        regionX,
+        regionWidth,
+        `${regionId}/bot`,
+        medianFontH
+      ),
+    ];
+  }
+
+  // Exhaustive midpoint partition guarantees no segment in `band` can ever be dropped
+  const leftCol: VisualSegment[] = [];
+  const rightCol: VisualSegment[] = [];
+  for (const s of band) {
+    if ((s.x + s.right) / 2 < resolvedSplit.gutterX) {
+      leftCol.push(s);
+    } else {
+      rightCol.push(s);
+    }
+  }
   const leftRegionWidth = Math.max(40, resolvedSplit.gutterX - regionX);
   const rightRegionWidth = Math.max(
     40,
@@ -1196,8 +2105,8 @@ function buildOrderedSegmentsForSubPage(
         const maxFont = Math.max(prev.fontH, tok.fontH);
         const minFont = Math.min(prev.fontH, tok.fontH);
         const gapThreshold = Math.max(
-          maxFont * 1.55,
-          Math.min(15, minFont * 1.9)
+          maxFont * 1.85,
+          Math.min(18, minFont * 2.1)
         );
         if (!sameItemSingleSpace && gap > gapThreshold) {
           groups.push([tok]);
@@ -1208,21 +2117,94 @@ function buildOrderedSegmentsForSubPage(
       else prevGroup.push(tok);
     }
 
+    const SPACING_ACCENT_TO_COMBINING: Record<string, string> = {
+      '\u00B4': '\u0301', // ´ acute
+      '\u0060': '\u0300', // ` grave
+      '\u00A8': '\u0308', // ¨ diaeresis
+      '\u02DC': '\u0303', // ˜ tilde
+      '\u02C6': '\u0302', // ˆ circumflex
+      '\u00B8': '\u0327', // ¸ cedilla
+    };
+
     for (const grp of groups) {
-      const merged: (PositionedToken & { trailingSpace: boolean })[] = [];
+      const merged: (PositionedToken & {
+        trailingSpace: boolean;
+        baselineY: number;
+        pendingAccent?: string;
+      })[] = [];
 
       for (const tok of grp) {
         const prevTok = merged[merged.length - 1];
-        const kerningGap = prevTok ? tok.x - (prevTok.x + prevTok.w) : 999;
 
+        // Deduplicate fake-bold overprints where a PDF stamps identical text twice at ~same (x,y)
         if (
           prevTok &&
-          !prevTok.trailingSpace &&
-          !tok.leadingSpace &&
-          kerningGap < tok.fontH * 0.16 &&
-          kerningGap > -tok.fontH * 0.4
+          prevTok.text === tok.text &&
+          Math.abs(tok.x - prevTok.x) <= tok.fontH * 0.35 &&
+          Math.abs(tok.baselineY - prevTok.baselineY) <= tok.fontH * 0.35
         ) {
-          prevTok.text += tok.text;
+          continue;
+        }
+
+        const kerningGap = prevTok ? tok.x - (prevTok.x + prevTok.w) : 999;
+
+        // Handle legacy Type1 spacing accents placed BEFORE or AFTER the base vowel
+        const spacingComb =
+          tok.text.length === 1
+            ? SPACING_ACCENT_TO_COMBINING[tok.text]
+            : undefined;
+        const isCombiningMark =
+          /^[\u0300-\u036f]+$/.test(tok.text) || Boolean(spacingComb);
+        const accentPayload = spacingComb || tok.text;
+
+        // If previous token was a standalone leading spacing accent overlapping this base letter (e.g. "´" + "el" -> "él")
+        if (
+          prevTok?.pendingAccent &&
+          kerningGap < tok.fontH * 0.35 &&
+          kerningGap > -tok.fontH * 1.35 &&
+          /^[a-zA-Z]/.test(tok.text)
+        ) {
+          const composedFirst = (tok.text[0] + prevTok.pendingAccent).normalize(
+            'NFC'
+          );
+          prevTok.text = composedFirst + tok.text.slice(1);
+          prevTok.pendingAccent = undefined;
+          const newLeft = Math.min(prevTok.x, tok.x);
+          const newRight = Math.max(prevTok.x + prevTok.w, tok.right);
+          const newTop = Math.min(prevTok.yTop, tok.yTop);
+          const newBottom = Math.max(prevTok.yTop + prevTok.h, tok.yBottom);
+          prevTok.x = newLeft;
+          prevTok.w = newRight - newLeft;
+          prevTok.yTop = newTop;
+          prevTok.h = newBottom - newTop;
+          prevTok.trailingSpace = tok.trailingSpace;
+          continue;
+        }
+
+        const isPunctOrLigatureJoin =
+          prevTok &&
+          (/^[.,;:!?'"’”)\]}]+$/.test(tok.text) ||
+            /^[('"‘“\[{\-–—]$/.test(prevTok.text) ||
+            /^(?:fi|fl|ff|ffi|ffl|[A-Z])$/.test(prevTok.text));
+        const kerningLimit = isPunctOrLigatureJoin
+          ? tok.fontH * 0.12
+          : tok.fontH * 0.085;
+
+        const shouldKerningMerge =
+          prevTok &&
+          ((isCombiningMark &&
+            kerningGap < tok.fontH * 0.25 &&
+            kerningGap > -tok.fontH * 1.35) ||
+            (!prevTok.trailingSpace &&
+              !tok.leadingSpace &&
+              kerningGap < kerningLimit &&
+              kerningGap > -tok.fontH * 0.55));
+
+        if (shouldKerningMerge && prevTok) {
+          prevTok.text = (
+            prevTok.text + (isCombiningMark ? accentPayload : tok.text)
+          ).normalize('NFC');
+          prevTok.pendingAccent = undefined;
           const newLeft = Math.min(prevTok.x, tok.x);
           const newRight = Math.max(prevTok.x + prevTok.w, tok.right);
           const newTop = Math.min(prevTok.yTop, tok.yTop);
@@ -1240,14 +2222,39 @@ function buildOrderedSegmentsForSubPage(
             w: tok.right - tok.x,
             h: tok.yBottom - tok.yTop,
             trailingSpace: tok.trailingSpace,
+            baselineY: tok.baselineY,
+            pendingAccent: spacingComb,
           });
         }
       }
 
       if (merged.length === 0) continue;
 
+      // Trim any minor horizontal overlap between adjacent word boxes on the same line
+      // so the yellow word marker never bleeds onto the neighboring word.
+      for (let mi = 0; mi < merged.length - 1; mi++) {
+        const curr = merged[mi];
+        const next = merged[mi + 1];
+        const currRight = curr.x + curr.w;
+        if (currRight > next.x && next.x > curr.x + 1.5) {
+          const mid = (currRight + next.x) / 2;
+          const nextRight = next.x + next.w;
+          curr.w = Math.max(1.8, mid - curr.x);
+          const newNextX = Math.max(curr.x + curr.w, mid);
+          if (nextRight - newNextX >= 1.8) {
+            next.x = newNextX;
+            next.w = nextRight - newNextX;
+          }
+        }
+      }
+
       const positionedTokens: PositionedToken[] = merged.map(
-        ({ trailingSpace: _ts, ...rest }) => rest
+        ({
+          trailingSpace: _ts,
+          baselineY: _by,
+          pendingAccent: _pa,
+          ...rest
+        }) => rest
       );
       const text = positionedTokens.map((t) => t.text).join(' ').trim();
       if (!text) continue;
@@ -1668,12 +2675,53 @@ export function extractStructuredParagraphsFromItems(
       }
     }
 
-    const cleanText = mergedTokens
+    // Enforce a strict 1-to-1 invariant between whitespace-delimited tokens in `cleanText`
+    // and `wordBoxes` so no trailing word is ever dropped during exact-PDF rendering or TTS.
+    const normalizedTokens: PositionedToken[] = [];
+    for (const tok of mergedTokens) {
+      const cleaned = tok.text
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .trim();
+      if (!cleaned) continue;
+      if (/\s/.test(cleaned)) {
+        const rawParts = cleaned.split(/(\s+)/);
+        const subSpans = computeProportionalPartSpans(
+          rawParts,
+          tok.w,
+          Math.max(5, tok.h / 1.12),
+          segs[0]?.fontCategory || 'serif',
+          Boolean(segs[0]?.isBold),
+          Boolean(segs[0]?.isItalic)
+        );
+        const nonSpaceIndices: number[] = [];
+        for (let spi = 0; spi < rawParts.length; spi++) {
+          if (rawParts[spi] && !/^\s+$/.test(rawParts[spi])) {
+            nonSpaceIndices.push(spi);
+          }
+        }
+        const lastNonSpace = nonSpaceIndices[nonSpaceIndices.length - 1] ?? -1;
+        for (const spi of nonSpaceIndices) {
+          const sp = rawParts[spi];
+          const span = subSpans[spi];
+          normalizedTokens.push({
+            text: sp,
+            x: tok.x + span.offsetX,
+            yTop: tok.yTop,
+            w: Math.max(1.8, span.width),
+            h: tok.h,
+            ...(spi === lastNonSpace && tok.cont ? { cont: tok.cont } : {}),
+          });
+        }
+      } else {
+        normalizedTokens.push({ ...tok, text: cleaned });
+      }
+    }
+
+    const cleanText = normalizedTokens
       .map((t) => t.text)
       .join(' ')
-      .replace(/\s+/g, ' ')
       .trim();
-    if (!cleanText) continue;
+    if (!cleanText || normalizedTokens.length === 0) continue;
 
     if (!blk.isPageNumber) {
       totalCharCount += cleanText.length;
@@ -1752,7 +2800,7 @@ export function extractStructuredParagraphsFromItems(
       }
     }
 
-    const wordBoxes: PdfWordRect[] = mergedTokens.map((tok) => ({
+    const wordBoxes: PdfWordRect[] = normalizedTokens.map((tok) => ({
       xPct: clampPct((tok.x / pageWidth) * 100),
       yPct: clampPct((tok.yTop / pageHeight) * 100),
       wPct: clampPct((tok.w / pageWidth) * 100),

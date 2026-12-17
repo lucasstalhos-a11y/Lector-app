@@ -6,6 +6,7 @@ import {
 } from './wordAlignment.ts';
 import { resolveApiUrl } from './apiClient.ts';
 import type { SpeechSegment } from './ttsReadingFlow.ts';
+import { BroadcastAudioLeveler } from './audioLoudness.ts';
 
 export interface SynthesizedWordTiming {
   text: string;
@@ -137,7 +138,7 @@ type SpeechStateCallback = (state: ActiveSpeechState) => void;
 
 const DEFAULT_SYNC_BUFFER_MS = 0;
 const DEFAULT_ACOUSTIC_LATENCY_MS = 10;
-const RING_OUT_AFTER_PAUSE_MS = 35;
+const RING_OUT_AFTER_PAUSE_MS = 65;
 
 /**
  * Checks if `text` contains a multi-word quotation wrapped in typographic or straight quotes.
@@ -159,10 +160,16 @@ function containsQuotedPhrase(text: string): boolean {
  * Known scholarly prefixes/connectors allowed at the start or middle of a pure citation.
  */
 const CITATION_PREFIX_RE =
-  /^(?:see(?:\s+also)?|cf\.?|cfr\.?|e\.g\.?,?|i\.e\.?,?|viz\.?|cited\s+in|quoted\s+in|as\s+cited\s+in|adapted\s+from|reprinted\s+in|after|se(?:\s+även)?|jfr\.?|t\.ex\.?,?|bl\.a\.?,?|citerad\s+i|enligt|vedi(?:\s+anche)?|cit\.?|citato\s+in|secondo|véase(?:\s+también)?|citado\s+en|según|ibid\.?|op\.?\s*cit\.?|loc\.?\s*cit\.?|p\.?|pp\.?|pag\.?|pagg\.?|pág\.?|págs\.?|s\.?|ss\.?|sid\.?|para\.?|¶|chap\.?|kap\.?|cap\.?)(?=$|[\s,;:\d–—-])/i;
+  /^(?:see(?:\s+also|\s+e\.g\.?)?|cf\.?|cfr\.?|vgl\.?|vergl\.?|compare|e\.g\.?,?|i\.e\.?,?|viz\.?|ref\.?|refs\.?|cited\s+in|quoted\s+in|as\s+cited\s+in|adapted\s+from|based\s+on|reprinted\s+(?:in|from)|after|se(?:\s+även|\s+bl\.a\.?|\s+t\.ex\.?)?|jfr\.?|t\.ex\.?,?|bl\.a\.?,?|citerad\s+i|enligt|vedi(?:\s+anche)?|cit\.?|citato\s+in|secondo|véase(?:\s+también)?|citado\s+en|según|ibid\.?|ibidem|op\.?\s*cit\.?|loc\.?\s*cit\.?|a\.?\s*a\.?|a\.?\s*st\.?|supra|infra|passim|p\.?|pp\.?|pag\.?|pagg\.?|pág\.?|págs\.?|s\.?|ss\.?|sid\.?|para\.?|¶|§+|chap\.?|ch\.?|kap\.?|cap\.?|sec\.?|art\.?|vol\.?|no\.?|nr\.?|note|notes|not|doi:|https?:\/\/|www\.|arxiv:|pmid:|pmcid:)(?=$|[\s,;:\d–—-]|[A-Za-z0-9/])/i;
 
 const SURNAME_PARTICLE_RE =
   /^(?:van|von|de|del|della|degli|delle|di|da|du|d'|d’|la|le|el|los|las|al|bin|ibn|der|den|ten|ter|zu)(?=$|[\s'-]|[A-ZÅÄÖÁÉÍÓÚÀÈÌÒÙÑ])/i;
+
+const URL_OR_DOI_CITATION_RE =
+  /^(?:(?:see|cf\.?|se|jfr|source|källa|fonte|fuente|available\s+at|retrieved\s+from)[:\s]+)?(?:https?:\/\/\S+|www\.\S+|doi:\s*10\.\d{4,9}\/\S+|10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+|arxiv:\s*\d{4}\.\d{4,5}(?:v\d+)?|pmid:\s*\d+|pmcid:\s*pmc\d+)$/i;
+
+const STANDALONE_SUPERSCRIPT_CITATION_RE =
+  /^[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:[˒,–—⁻-][⁰¹²³⁴⁵⁶⁷⁸⁹]+)*[.,;:]?$/;
 
 /**
  * Checks whether a text segment looks like natural prose rather than an author/org citation list.
@@ -171,6 +178,8 @@ function containsProseClauseBeforeCitation(inner: string): boolean {
   if (containsQuotedPhrase(inner)) return true;
 
   const trimmed = inner.trim();
+  if (URL_OR_DOI_CITATION_RE.test(trimmed)) return false;
+
   if (
     /^[a-zà-öø-ÿ]/.test(trimmed) &&
     !CITATION_PREFIX_RE.test(trimmed) &&
@@ -191,24 +200,54 @@ function containsProseClauseBeforeCitation(inner: string): boolean {
     'fl',
     'mfl',
     'ibid',
+    'ibidem',
     'op',
     'cit',
     'loc',
+    'supra',
+    'infra',
+    'passim',
+    'seq',
+    'ff',
     'see',
     'also',
+    'compare',
     'cf',
     'eg',
     'ie',
+    'viz',
+    'ref',
+    'refs',
     'se',
     'även',
     'jfr',
     'tex',
+    'bla',
     'cited',
     'quoted',
     'adapted',
+    'based',
+    'reprinted',
     'in',
     'press',
     'forthcoming',
+    'unpublished',
+    'personal',
+    'communication',
+    'review',
+    'note',
+    'notes',
+    'not',
+    'no',
+    'nr',
+    'vol',
+    'ch',
+    'chap',
+    'kap',
+    'cap',
+    'sec',
+    'art',
+    'para',
     'of',
     'for',
     'the',
@@ -223,6 +262,7 @@ function containsProseClauseBeforeCitation(inner: string): boolean {
     'av',
     'i',
     'på',
+    'enligt',
     'van',
     'von',
     'de',
@@ -235,6 +275,7 @@ function containsProseClauseBeforeCitation(inner: string): boolean {
     'du',
     'la',
     'le',
+    'el',
     'los',
     'las',
     'der',
@@ -245,20 +286,30 @@ function containsProseClauseBeforeCitation(inner: string): boolean {
     'o',
     'cfr',
     'vedi',
+    'anche',
     'véase',
+    'también',
     'según',
     'secondo',
+    'citado',
+    'citato',
+    'vgl',
+    'vergl',
+    'ca',
+    'circa',
+    'nd',
+    'uå',
   ]);
 
   const tokens = trimmed.split(/\s+/);
   let consecutiveLowerProse = 0;
   for (const rawTok of tokens) {
     const clean = rawTok.replace(
-      /^[^A-Za-zÅÄÖåäö0-9]+|[^A-Za-zÅÄÖåäö0-9]+$/g,
+      /^[^A-Za-zÀ-ÖØ-öø-ÿ0-9]+|[^A-Za-zÀ-ÖØ-öø-ÿ0-9]+$/g,
       ''
     );
     if (!clean) continue;
-    if (/^[a-zåäö]{2,}$/.test(clean) && !allowedConnectorSet.has(clean)) {
+    if (/^[a-zà-öø-ÿ]{2,}$/.test(clean) && !allowedConnectorSet.has(clean)) {
       consecutiveLowerProse++;
       if (consecutiveLowerProse >= 3) {
         return true;
@@ -272,8 +323,109 @@ function containsProseClauseBeforeCitation(inner: string): boolean {
 }
 
 /**
+ * Evaluates a single parenthetical citation clause (without outer parentheses) for
+ * APA 7, Chicago author-date, Harvard, MLA, Vancouver, Swedish/EU legal, Latin locators,
+ * or DOI/URL references.
+ */
+function isSingleParentheticalCitationClause(rawInner: string): boolean {
+  const inner = rawInner.trim();
+  if (!inner) return false;
+
+  if (URL_OR_DOI_CITATION_RE.test(inner)) {
+    return true;
+  }
+
+  if (containsProseClauseBeforeCitation(inner)) {
+    return false;
+  }
+
+  if (
+    /^(?:fig(?:ure|ur|\.)?|tab(?:le|ell|la|ella|\.)?|eq(?:uation|\.)?|ekv(?:ation|\.)?|ch(?:ap(?:ter)?|\.)?|kap(?:itel|\.)?|sec(?:tion|\.)?|avsnitt)\s+\d/i.test(
+      inner
+    )
+  ) {
+    return false;
+  }
+
+  // Multi-number Vancouver/AMA numeric lists like "(1, 2)" or "(1–4)"
+  if (/^(?:(?:see|cf\.?|e\.g\.?,?|ref\.?|refs\.?|se|jfr)\s+)?\d{1,3}(?:\s*[,–—-]\s*\d{1,3})+$/i.test(inner)) {
+    return true;
+  }
+
+  // Explicit Latin / Swedish scholarly shorthand markers
+  if (
+    /\b(?:et\s+al\.?|m\.?\s*fl\.?|ibid\.?|ibidem|op\.?\s*cit\.?|loc\.?\s*cit\.?|a\.?\s*a\.?|a\.?\s*st\.?)\b/i.test(
+      inner
+    )
+  ) {
+    return true;
+  }
+
+  // Pure page / paragraph / section / note locators: "(p. 14)", "(see p. 42)", "(supra, note 5)", "(s. 24–28)", "(§ 4)"
+  if (
+    /^(?:(?:see(?:\s+also)?|cf\.?|cfr\.?|se(?:\s+även)?|jfr\.?|supra|infra|vedi|véase)[,:\s]+)?(?:(?:p|pp|pag|pagg|pág|págs|s|ss|sid|para|¶|§+|note|notes|not|art|ch|chap|kap|cap|sec)\.?\s*\d+(?:[a-z])?(?:\s*[–—-]\s*\d+[a-z]?)?(?:\s*ff?\.?)?(?:\s*[,&]\s*(?:(?:p|pp|s|ss|sid|para|§+|note)\.?\s*)?\d+(?:\s*[–—-]\s*\d+)?)*)$/i.test(
+      inner
+    )
+  ) {
+    return true;
+  }
+
+  const hasYear =
+    /\b(?:1[5-9]\d{2}|20\d{2})[a-z]?(?:\/\d{2,4})?\b(?!\s*(?:ms|s|min|h|Hz|kHz|MHz|kcal|cal|kJ|J|mg|µg|ug|g|kg|ml|mL|L|mmHg|kPa|mm|cm|m|km|px|MB|GB|%|°C|°F|K)\b)/.test(
+      inner
+    );
+  const hasNoDateMarker =
+    /\b(?:n\.?\s*d\.?|u\.?\s*å\.?|in\s+press|forthcoming|personal\s+communication)\b/i.test(
+      inner
+    );
+
+  if (hasYear || hasNoDateMarker) {
+    // Pure year(s) + optional page locator: "(2020)", "(2019, 2021)", "(2020, p. 14)"
+    if (
+      /^(?:(?:ca\.?|circa|see|cf\.?|se|jfr)\s+)?(?:1[5-9]\d{2}|20\d{2})[a-z]?(?:\/\d{2,4})?(?:\s*[,;:]\s*(?:(?:(?:p|pp|s|ss|sid|pág|pag|ch|chap|kap|sec|para|¶|§+)\.?\s*)?\d+(?:\s*[–—-]\s*\d+)?(?:\s*ff?\.?)?|(?:1[5-9]\d{2}|20\d{2})[a-z]?|[a-z]))*$/i.test(
+        inner
+      )
+    ) {
+      return true;
+    }
+
+    const hasCapitalizedAuthorOrOrg = /[\p{Lu}][\p{L}'’.\-]{1,}/u.test(inner);
+    const wordCount = inner.split(/\s+/).length;
+
+    if (hasCapitalizedAuthorOrOrg && wordCount <= 22) {
+      const hasCitationStructure =
+        // Comma/semicolon before year/no-date: "(Smith, 2020)", "(World Health Organization [WHO], 2020)"
+        /[,;]\s*(?:(?:ca\.?\s*)?(?:1[5-9]\d{2}|20\d{2})|n\.?\s*d\.?|u\.?\s*å\.?|in\s+press|forthcoming|personal\s+communication)/i.test(
+          inner
+        ) ||
+        // Space-separated Author Year (Chicago/Harvard): "(Smith 2020)", "(Smith 2020: 45–48)", "(Smith & Jones 2020, ch. 3)"
+        /[\p{Lu}][\p{L}'’.\-\]]+\s+(?:1[5-9]\d{2}|20\d{2})[a-z]?(?:\/\d{2,4})?(?:\s*[,:;]\s*(?:(?:(?:p|pp|s|ss|sid|pág|pag|ch|chap|kap|cap|sec|para|¶|§+)\.?\s*)?\d+(?:\s*[–—-]\s*\d+)?(?:\s*ff?\.?)?|[a-z](?:\s*,\s*[a-z])*|ff?\.?)|\s*$)/u.test(
+          inner
+        ) ||
+        // Swedish / Nordic / International legislative & clinical standards
+        /\b(?:SOU|Prop\.?|SFS|Ds|NJA|HFD|COM|ISO|DSM|ICD)\b/i.test(inner);
+
+      if (hasCitationStructure) {
+        return true;
+      }
+    }
+  }
+
+  // MLA author + page locator without year: "(Smith 45)", "(García-López & Pérez 12–15)", "(Karlsson, s. 24)"
+  if (
+    /^(?:(?:see(?:\s+also)?|cf\.?|e\.g\.?,?|se|jfr)\s+)?(?:(?:van|von|de|del|la|le|di|da)\s+)?[\p{Lu}][\p{Ll}'’-]+(?:\s+(?:and|&|och|y|e)\s+(?:(?:van|von|de|del|la|le|di|da)\s+)?[\p{Lu}][\p{Ll}'’-]+)?(?:,?\s+(?:p\.|pp\.|s\.|ss\.|sid\.|pág\.|pag\.|§+))?\s+\d+(?:\s*[–—-]\s*\d+)?(?:\s*ff?\.?)?$/u.test(
+      inner
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Determines whether a parenthetical `(...)` or bracketed `[...]` segment is a PURE academic
- * source citation (APA 7, Chicago author-date, Harvard, MLA, IEEE, Vancouver, SFS/SOU, etc.)
+ * source citation (APA 7, Chicago author-date, Harvard, MLA, IEEE, Vancouver, SFS/SOU, DOI/URL, etc.)
  * rather than normal parenthetical text or a mixed quote+citation.
  */
 export function isAcademicCitationSegment(rawSegment: string): boolean {
@@ -287,12 +439,12 @@ export function isAcademicCitationSegment(rawSegment: string): boolean {
   const inner = trimmed.slice(1, -1).trim();
   if (!inner) return false;
 
-  if (containsProseClauseBeforeCitation(inner)) {
-    return false;
+  if (URL_OR_DOI_CITATION_RE.test(inner)) {
+    return true;
   }
 
   if (
-    /^(?:fig(?:ure|ur|\.)?|tab(?:le|ell|\.)?|eq(?:uation|\.)?|ekv(?:ation|\.)?|ch(?:ap(?:ter)?|\.)?|kap(?:itel|\.)?|sec(?:tion|\.)?|avsnitt)\b/i.test(
+    /^(?:fig(?:ure|ur|\.)?|tab(?:le|ell|la|ella|\.)?|eq(?:uation|\.)?|ekv(?:ation|\.)?|ch(?:ap(?:ter)?|\.)?|kap(?:itel|\.)?|sec(?:tion|\.)?|avsnitt)\b/i.test(
       inner
     )
   ) {
@@ -300,83 +452,52 @@ export function isAcademicCitationSegment(rawSegment: string): boolean {
   }
 
   if (isBracket) {
-    if (/^\d+(?:\s*[,;–—-]\s*\d+)*$/.test(inner)) {
-      return true;
-    }
+    // IEEE / Vancouver numeric or supplement lists: "[1, 2, 5-8]", "[e.g., 1–4]", "[ref. 12]", "[S1, S2]", "[1a–1c]"
     if (
-      /\b(?:1[789]\d{2}|20\d{2})[a-z]?\b/.test(inner) ||
-      /\bet\s+al\.?\b|\bm\.?\s*fl\.?\b/i.test(inner) ||
-      /^[A-ZÅÄÖ][A-Za-zÅÄÖåäö-]{1,20}\d{2,4}[a-z]?$/.test(inner)
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  if (/^\d{1,3}(?:\s*[,;–—-]\s*\d{1,3})+$/.test(inner)) {
-    return true;
-  }
-
-  if (
-    /\b(?:et\s+al\.?|m\.?\s*fl\.?|ibid\.?|op\.?\s*cit\.?|loc\.?\s*cit\.?)\b/i.test(
-      inner
-    )
-  ) {
-    return true;
-  }
-
-  if (
-    /^(?:p|pp|s|ss|sid|para|¶)\.?\s*\d+(?:\s*[–—-]\s*\d+)?$/i.test(inner)
-  ) {
-    return true;
-  }
-
-  const hasYear =
-    /\b(?:1[789]\d{2}|20\d{2})[a-z]?\b(?!\s*(?:ms|s|min|h|Hz|kHz|MHz|kcal|cal|kJ|J|mg|g|kg|ml|L|mmHg|kPa|mm|cm|m|km|px|MB|GB|%|°C|°F|K)\b)/.test(
-      inner
-    );
-  const hasNoDateMarker =
-    /\b(?:n\.?\s*d\.?|u\.?\s*å\.?|in\s+press|forthcoming)\b/i.test(inner);
-
-  if (hasYear || hasNoDateMarker) {
-    if (
-      /^(?:1[789]\d{2}|20\d{2})[a-z]?(?:\s*[,;]\s*(?:(?:p|pp|s|ss)\.?\s*\d+(?:[–—-]\d+)?|(?:1[789]\d{2}|20\d{2})[a-z]?))*$/i.test(
+      /^(?:(?:see(?:\s+also)?|cf\.?|e\.g\.?,?|ref\.?|refs\.?|se|jfr)\s+)?[A-Za-z]?\d+[a-z]?(?:\s*[,;–—-]\s*[A-Za-z]?\d+[a-z]?)*$/i.test(
         inner
       )
     ) {
       return true;
     }
-
-    const hasCapitalizedAuthorOrOrg = /[A-ZÅÄÖ][A-Za-zÅÄÖåäö'’-]{1,}/.test(
-      inner
-    );
-    const wordCount = inner.split(/\s+/).length;
-
-    if (hasCapitalizedAuthorOrOrg && wordCount <= 18) {
-      const hasCitationStructure =
-        /[,;]\s*(?:1[789]\d{2}|20\d{2}|n\.?\s*d\.?|u\.?\s*å\.?|in\s+press)/i.test(
-          inner
-        ) ||
-        /[A-ZÅÄÖ][A-Za-zÅÄÖåäö'’-]+\s+(?:1[789]\d{2}|20\d{2})[a-z]?(?:\s*[,:;]\s*(?:(?:p|pp|s|ss)\.?\s*)?\d+(?:[–—-]\d+)?|\s*$)/.test(
-          inner
-        ) ||
-        /\b(?:SOU|Prop\.?|SFS|ISO|DSM|ICD)\b/i.test(inner);
-
-      if (hasCitationStructure) {
+    if (
+      /\b(?:1[5-9]\d{2}|20\d{2})[a-z]?\b/.test(inner) ||
+      /\bet\s+al\.?\b|\bm\.?\s*fl\.?\b/i.test(inner) ||
+      /^[\p{Lu}][\p{L}-]{1,22}\d{2,4}[a-z]?$/u.test(inner)
+    ) {
+      return !containsProseClauseBeforeCitation(inner);
+    }
+    if (inner.includes(';')) {
+      const clauses = inner
+        .split(';')
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (
+        clauses.length >= 2 &&
+        clauses.every((c) => isSingleParentheticalCitationClause(c))
+      ) {
         return true;
       }
     }
+    return false;
   }
 
-  if (
-    /^(?:(?:see|cf\.?|e\.g\.?,?|se|jfr)\s+)?[A-ZÅÄÖ][a-zåäö'’-]+(?:\s+(?:and|&|och)\s+[A-ZÅÄÖ][a-zåäö'’-]+)?(?:,?\s+(?:p\.|pp\.|s\.|ss\.))?\s+\d+(?:\s*[–—-]\s*\d+)?$/.test(
-      inner
-    )
-  ) {
-    return true;
+  // Semicolon-separated multi-citation lists of ANY length:
+  // e.g. "(Smith, 2018; Jones & Lee, 2019; Karlsson et al., 2020; WHO, 2021; Anderson, 2022)"
+  if (inner.includes(';') && !containsQuotedPhrase(inner)) {
+    const clauses = inner
+      .split(';')
+      .map((c) => c.trim())
+      .filter(Boolean);
+    if (
+      clauses.length >= 2 &&
+      clauses.every((c) => isSingleParentheticalCitationClause(c))
+    ) {
+      return true;
+    }
   }
 
-  return false;
+  return isSingleParentheticalCitationClause(inner);
 }
 
 /**
@@ -532,12 +653,9 @@ export function getSkippedCitationTokenMask(sourceText: string): boolean[] {
   if (tokens.length === 0) return [];
 
   const intervals = findAllCitationIntervals(trimmed);
-  if (intervals.length === 0) {
-    return new Array(tokens.length).fill(false);
-  }
-
   const mask: boolean[] = new Array(tokens.length).fill(false);
   let cursor = 0;
+
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     const tokStart = trimmed.indexOf(tok, cursor);
@@ -545,11 +663,36 @@ export function getSkippedCitationTokenMask(sourceText: string): boolean[] {
       tokStart !== -1 ? tokStart + tok.length : cursor + tok.length;
     if (tokStart !== -1) {
       cursor = tokEnd;
-      const isInsideCitation = intervals.some(
-        (iv) => tokStart < iv.end && tokEnd > iv.start
-      );
-      if (isInsideCitation) {
+
+      // Standalone Unicode superscript footnote/reference token (e.g. "¹⁻³" or "¹˒²")
+      if (STANDALONE_SUPERSCRIPT_CITATION_RE.test(tok)) {
         mask[i] = true;
+        continue;
+      }
+
+      if (intervals.length > 0) {
+        const overlapping = intervals.filter(
+          (iv) => tokStart < iv.end && tokEnd > iv.start
+        );
+        if (overlapping.length > 0) {
+          // Only mask the entire token when NO speakable word characters sit outside the citation interval
+          // (prevents dropping the host word in glued forms like `hemoglobin[1,2].`).
+          let outsideText = '';
+          let pos = tokStart;
+          const sortedOv = [...overlapping].sort((a, b) => a.start - b.start);
+          for (const iv of sortedOv) {
+            if (iv.start > pos) {
+              outsideText += trimmed.slice(pos, Math.min(tokEnd, iv.start));
+            }
+            pos = Math.max(pos, Math.min(tokEnd, iv.end));
+          }
+          if (pos < tokEnd) {
+            outsideText += trimmed.slice(pos, tokEnd);
+          }
+          if (!/[\p{L}\p{N}]/u.test(outsideText)) {
+            mask[i] = true;
+          }
+        }
       }
     }
   }
@@ -559,6 +702,34 @@ export function getSkippedCitationTokenMask(sourceText: string): boolean[] {
   }
 
   return mask;
+}
+
+/**
+ * Strips inline citations glued directly onto a spoken word without a space
+ * (e.g. `hemoglobin[1,2].` -> `hemoglobin.`, `tissues¹⁻³.` -> `tissues.`)
+ * while preserving scientific powers/units like `cm²`, `m³`, `10⁻³`, and `x²`.
+ */
+function stripAttachedInlineCitationFromToken(token: string): string {
+  let out = token;
+
+  // 1. Strip glued bracketed numeric/BibTeX citations like `hemoglobin[1,2].` or `cells[14],`
+  out = out.replace(/\[([^\[\]]+)\]/g, (fullMatch) =>
+    isAcademicCitationSegment(fullMatch) ? '' : fullMatch
+  );
+
+  // 2. Strip glued parenthetical citations like `tissues(2020).` or `cells(1,2)`
+  out = out.replace(/\(([^()]+)\)/g, (fullMatch) =>
+    isAcademicCitationSegment(fullMatch) ? '' : fullMatch
+  );
+
+  // 3. Strip trailing Unicode superscript footnote numbers attached to words (>= 3 letters)
+  // or after closing punctuation (`results.¹⁻³` -> `results.`, `hemoglobin²` -> `hemoglobin`)
+  out = out.replace(
+    /^([\p{L}'’-]{3,}[.,;:!?”"'»]*|[.,;:!?”"'»]*[\p{L}\p{N}'’-]+[.,;:!?”"'»]+)[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:[˒,–—⁻-][⁰¹²³⁴⁵⁶⁷⁸⁹]+)*([.,;:!?”"'»]*)$/u,
+    '$1$2'
+  );
+
+  return out.trim() ? out : token;
 }
 
 /**
@@ -590,12 +761,65 @@ function computeSilentSkippedMask(
  */
 function buildSpokenTokensForTts(
   allTokens: string[],
-  skipMask: boolean[]
+  skipMask: boolean[],
+  skipCitations: boolean = true,
+  sourceText?: string
 ): string[] {
+  const trimmedSource = sourceText ? sourceText.trim() : '';
+  const citationIntervals =
+    skipCitations && trimmedSource
+      ? findAllCitationIntervals(trimmedSource)
+      : [];
+
   const spoken: string[] = [];
+  let cursor = 0;
+
   for (let i = 0; i < allTokens.length; i++) {
+    const rawTok = allTokens[i];
+    let tokStart = -1;
+    let tokEnd = -1;
+    if (trimmedSource) {
+      tokStart = trimmedSource.indexOf(rawTok, cursor);
+      if (tokStart !== -1) {
+        tokEnd = tokStart + rawTok.length;
+        cursor = tokEnd;
+      }
+    }
+
     if (!skipMask[i]) {
-      let tok = normalizeTokenForSpeech(allTokens[i]);
+      let cleanedRaw = rawTok;
+      if (
+        skipCitations &&
+        tokStart !== -1 &&
+        citationIntervals.length > 0
+      ) {
+        const overlapping = citationIntervals.filter(
+          (iv) => tokStart < iv.end && tokEnd > iv.start
+        );
+        if (overlapping.length > 0) {
+          let outsideText = '';
+          let pos = tokStart;
+          const sortedOv = [...overlapping].sort((a, b) => a.start - b.start);
+          for (const iv of sortedOv) {
+            if (iv.start > pos) {
+              outsideText += trimmedSource.slice(pos, Math.min(tokEnd, iv.start));
+            }
+            pos = Math.max(pos, Math.min(tokEnd, iv.end));
+          }
+          if (pos < tokEnd) {
+            outsideText += trimmedSource.slice(pos, tokEnd);
+          }
+          if (/[\p{L}\p{N}]/u.test(outsideText)) {
+            cleanedRaw = outsideText;
+          }
+        }
+      }
+
+      let tok = normalizeTokenForSpeech(
+        skipCitations
+          ? stripAttachedInlineCitationFromToken(cleanedRaw)
+          : cleanedRaw
+      );
       if (tok.startsWith('(') && !tok.includes(')')) {
         let hasClosingBeforeSkip = false;
         for (let j = i + 1; j < allTokens.length; j++) {
@@ -627,8 +851,10 @@ function buildSpokenTokensForTts(
       }
       spoken.push(tok);
     } else {
-      // Preserve natural sentence/clause punctuation after a skipped parenthetical citation
-      const trailingMatch = allTokens[i].match(/[\])}]([.,!?;:]+)$/);
+      // Preserve natural sentence/clause punctuation after a skipped parenthetical/bracketed/superscript citation
+      const trailingMatch = rawTok.match(
+        /(?:[\])}]|[⁰¹²³⁴⁵⁶⁷⁸⁹])([.,!?;:]+)$/
+      );
       if (trailingMatch && spoken.length > 0) {
         const punct = trailingMatch[1];
         const prev = spoken[spoken.length - 1];
@@ -641,6 +867,26 @@ function buildSpokenTokensForTts(
     }
   }
   return spoken;
+}
+
+/**
+ * Returns the exact spoken text sent to the TTS engine after applying
+ * citation skipping and decorative-bullet filtering.
+ */
+export function getSpokenTextWithCitationFilter(
+  text: string,
+  skipCitations: boolean = true
+): string {
+  const allTokens = tokenizeParagraphWords(text);
+  if (allTokens.length === 0) return '';
+  const skipMask = computeSilentSkippedMask(text, allTokens, skipCitations);
+  const filteredTokens = buildSpokenTokensForTts(
+    allTokens,
+    skipMask,
+    skipCitations,
+    text
+  );
+  return filteredTokens.join(' ').trim();
 }
 
 /**
@@ -657,7 +903,12 @@ export function hasSpeakableSpeechText(
   const allTokens = tokenizeParagraphWords(trimmed);
   if (allTokens.length === 0) return false;
   const skipMask = computeSilentSkippedMask(trimmed, allTokens, skipCitations);
-  const spokenTokens = buildSpokenTokensForTts(allTokens, skipMask);
+  const spokenTokens = buildSpokenTokensForTts(
+    allTokens,
+    skipMask,
+    skipCitations,
+    trimmed
+  );
   return spokenTokens.some(
     (tok) => !isDecorativeBulletToken(tok) && /[\p{L}\p{N}]/u.test(tok)
   );
@@ -685,6 +936,8 @@ function base64DataUrlToBlobUrl(dataUrl: string): string | null {
 export class NeuralTTSEngine {
   private audioElement: HTMLAudioElement | null = null;
   private persistentAudio: HTMLAudioElement | null = null;
+  private audioLeveler = new BroadcastAudioLeveler();
+  private activeHighlightEls: HTMLElement[] = [];
   private hasPrimedAudio: boolean = false;
   private audioListenersAbort: AbortController | null = null;
   private rafId: number | null = null;
@@ -695,6 +948,8 @@ export class NeuralTTSEngine {
 
   private lastRawAudioTimeSec: number = -1;
   private lastPerfNowMs: number = 0;
+  private seekFloorMergedIdx: number = -1;
+  private seekFloorUntilPerfMs: number = 0;
   private acousticLatencyMs: number = DEFAULT_ACOUSTIC_LATENCY_MS;
   private hasProbedAudioLatency: boolean = false;
 
@@ -841,28 +1096,10 @@ export class NeuralTTSEngine {
 
   private probeHardwareAudioLatency() {
     if (this.hasProbedAudioLatency || typeof window === 'undefined') return;
-    this.hasProbedAudioLatency = true;
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        const rawOutLatencySec =
-          (typeof ctx.outputLatency === 'number' ? ctx.outputLatency : 0) +
-          (typeof ctx.baseLatency === 'number' ? ctx.baseLatency : 0);
-        if (rawOutLatencySec > 0 && rawOutLatencySec < 0.2) {
-          // Subtract ~10ms display compositing time so visual paint coincides with speaker output
-          this.acousticLatencyMs = Math.max(
-            0,
-            Math.min(45, Math.round(rawOutLatencySec * 1000) - 10)
-          );
-        }
-        void ctx.close().catch(() => undefined);
-      }
-    } catch {
-      // Keep default acoustic latency offset
+    const estMs = this.audioLeveler.getEstimatedOutputLatencyMs();
+    if (estMs !== null) {
+      this.hasProbedAudioLatency = true;
+      this.acousticLatencyMs = estMs;
     }
   }
 
@@ -906,7 +1143,6 @@ export class NeuralTTSEngine {
     if (this.listener) {
       this.listener({
         ...this.state,
-        words: [...this.state.words],
       });
     }
   }
@@ -1026,19 +1262,24 @@ export class NeuralTTSEngine {
       ? audio.playbackRate
       : 1.0;
 
-    // Smoothly interpolate between browser media clock ticks (~15–20ms) without overshooting
+    // Smoothly interpolate between browser media clock ticks (~15–45ms) without overshooting
+    const isActivelyAdvancing = !audio.paused && audio.readyState >= 2;
     const elapsedSinceAudioTickMs =
-      rawSec > 0
-        ? Math.max(0, Math.min(20, (nowPerf - this.lastPerfNowMs) * playbackRate))
+      rawSec > 0 && isActivelyAdvancing
+        ? Math.max(0, Math.min(45, (nowPerf - this.lastPerfNowMs) * playbackRate))
         : 0;
 
     const latencyCompensationMs =
       (this.state.syncBufferMs - this.acousticLatencyMs) * playbackRate;
 
-    return Math.max(
-      0,
-      rawSec * 1000 + elapsedSinceAudioTickMs + latencyCompensationMs
-    );
+    const rawInterpolatedMs =
+      rawSec * 1000 + elapsedSinceAudioTickMs + latencyCompensationMs;
+    const maxMediaMs =
+      Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration * 1000
+        : Infinity;
+
+    return Math.max(0, Math.min(maxMediaMs, rawInterpolatedMs));
   }
 
   /**
@@ -1143,9 +1384,17 @@ export class NeuralTTSEngine {
   }
 
   public clearAllDomHighlights() {
+    if (this.activeHighlightEls.length > 0) {
+      for (let i = 0; i < this.activeHighlightEls.length; i++) {
+        this.activeHighlightEls[i].classList.remove('highlight-word');
+      }
+      this.activeHighlightEls.length = 0;
+    }
     if (typeof document === 'undefined') return;
-    const highlighted = document.querySelectorAll('.highlight-word');
-    highlighted.forEach((el) => el.classList.remove('highlight-word'));
+    const leftover = document.querySelectorAll('.highlight-word');
+    if (leftover.length > 0) {
+      leftover.forEach((el) => el.classList.remove('highlight-word'));
+    }
   }
 
   /**
@@ -1195,40 +1444,50 @@ export class NeuralTTSEngine {
     };
   }
 
+  /**
+   * O(1) active-word DOM highlight swap using cached element references instead of
+   * scanning the entire document with `querySelectorAll('.highlight-word')` on every word.
+   */
   private applyDomHighlight(paragraphId: string | null, activeIdx: number) {
     if (typeof document === 'undefined') return;
-    const prevHighlighted = document.querySelectorAll('.highlight-word');
 
     if (!paragraphId || activeIdx < 0) {
-      prevHighlighted.forEach((el) => el.classList.remove('highlight-word'));
+      for (let i = 0; i < this.activeHighlightEls.length; i++) {
+        this.activeHighlightEls[i].classList.remove('highlight-word');
+      }
+      this.activeHighlightEls.length = 0;
       return;
     }
 
     const targetId = `tts-word-${paragraphId}-${activeIdx}`;
     const targetEl = document.getElementById(targetId);
 
-    prevHighlighted.forEach((el) => {
-      if (
-        el.id !== targetId &&
-        (el as HTMLElement).dataset?.contFor !== targetId
-      ) {
-        el.classList.remove('highlight-word');
+    const nextEls: HTMLElement[] = [];
+    if (targetEl) {
+      nextEls.push(targetEl);
+      if (targetEl.dataset.hasCont === 'true') {
+        const contEls = document.querySelectorAll<HTMLElement>(
+          `[data-cont-for="${targetId}"]`
+        );
+        contEls.forEach((contEl) => nextEls.push(contEl));
       }
-    });
+    }
 
-    if (targetEl && !targetEl.classList.contains('highlight-word')) {
-      targetEl.classList.add('highlight-word');
+    // Remove class only from previously highlighted elements no longer active
+    for (let i = 0; i < this.activeHighlightEls.length; i++) {
+      const prevEl = this.activeHighlightEls[i];
+      if (!nextEls.includes(prevEl)) {
+        prevEl.classList.remove('highlight-word');
+      }
     }
-    if (targetEl?.dataset.hasCont === 'true') {
-      const contEls = document.querySelectorAll(
-        `[data-cont-for="${targetId}"]`
-      );
-      contEls.forEach((contEl) => {
-        if (!contEl.classList.contains('highlight-word')) {
-          contEl.classList.add('highlight-word');
-        }
-      });
+
+    for (let i = 0; i < nextEls.length; i++) {
+      if (!nextEls[i].classList.contains('highlight-word')) {
+        nextEls[i].classList.add('highlight-word');
+      }
     }
+
+    this.activeHighlightEls = nextEls;
   }
 
   private stopWatchdog() {
@@ -1258,6 +1517,8 @@ export class NeuralTTSEngine {
     if (!this.persistentAudio) {
       const el = new Audio();
       el.preload = 'auto';
+      el.crossOrigin = 'anonymous';
+      el.volume = 1.0;
       this.persistentAudio = el;
     }
     return this.persistentAudio;
@@ -1269,6 +1530,7 @@ export class NeuralTTSEngine {
    * never hit mobile/desktop autoplay restrictions (`NotAllowedError`).
    */
   private primePersistentAudioForGesture() {
+    this.audioLeveler.resumeIfNeeded();
     if (this.hasPrimedAudio) return;
     const el = this.ensurePersistentAudio();
     if (!el) return;
@@ -1276,6 +1538,7 @@ export class NeuralTTSEngine {
     try {
       // 1-sample silent PCM WAV (45 bytes)
       el.muted = true;
+      el.volume = 1.0;
       el.src =
         'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
       const p = el.play();
@@ -1284,16 +1547,20 @@ export class NeuralTTSEngine {
           try {
             el.pause();
             el.muted = false;
+            el.volume = 1.0;
           } catch {}
         }).catch(() => {
           el.muted = false;
+          el.volume = 1.0;
           this.hasPrimedAudio = false;
         });
       } else {
         el.muted = false;
+        el.volume = 1.0;
       }
     } catch {
       el.muted = false;
+      el.volume = 1.0;
       this.hasPrimedAudio = false;
     }
   }
@@ -1319,10 +1586,7 @@ export class NeuralTTSEngine {
   }
 
   private buildSpokenText(text: string, skipCitations: boolean): string {
-    const allTokens = tokenizeParagraphWords(text);
-    const skipMask = computeSilentSkippedMask(text, allTokens, skipCitations);
-    const filteredTokens = buildSpokenTokensForTts(allTokens, skipMask);
-    return filteredTokens.join(' ').trim();
+    return getSpokenTextWithCitationFilter(text, skipCitations);
   }
 
   private cancelClientPrewarmPull() {
@@ -1856,7 +2120,24 @@ export class NeuralTTSEngine {
     const currentMs = this.getHighPrecisionTimeMs(audio);
     this.state.currentTimeMs = Math.round(currentMs);
 
-    const matchedIdx = this.findMatchingWordIndex(words, currentMs);
+    let matchedIdx = this.findMatchingWordIndex(words, currentMs);
+
+    // Prevent 8ms MP3 pre-roll + acoustic latency compensation from flashing the
+    // yellow marker backwards onto the previous word right after a click-to-seek or resume.
+    if (this.seekFloorMergedIdx >= 0) {
+      const nowPerf =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (
+        matchedIdx >= this.seekFloorMergedIdx ||
+        nowPerf >= this.seekFloorUntilPerfMs
+      ) {
+        this.seekFloorMergedIdx = -1;
+        this.seekFloorUntilPerfMs = 0;
+      } else if (this.seekFloorMergedIdx < words.length) {
+        matchedIdx = this.seekFloorMergedIdx;
+      }
+    }
+
     const matchedWord = matchedIdx >= 0 ? words[matchedIdx] : null;
 
     if (matchedIdx !== this.activeMergedWordIndex) {
@@ -1882,7 +2163,7 @@ export class NeuralTTSEngine {
     this.lastPerfNowMs =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    const tick = () => {
+    const tick = (nowPerf: number) => {
       if (
         sessionId !== this.sessionCounter ||
         !this.state.isPlaying ||
@@ -1890,6 +2171,7 @@ export class NeuralTTSEngine {
       ) {
         return;
       }
+      this.audioLeveler.step(nowPerf);
       this.syncCurrentTimeToWords(onEarlyNaturalEnd, hasExactBoundaries);
       if (
         sessionId === this.sessionCounter &&
@@ -2011,8 +2293,11 @@ export class NeuralTTSEngine {
     const listenerSignal = listenerAbort.signal;
 
     audio.muted = false;
+    audio.volume = 1.0;
     audio.preload = 'auto';
     audio.src = audioSrc;
+    this.audioLeveler.attach(audio);
+    this.probeHardwareAudioLatency();
 
     const alignedWords = this.calibrateWordBoundaries(
       entry.rawWords,
@@ -2113,9 +2398,12 @@ export class NeuralTTSEngine {
             if (Math.abs(audio.currentTime - targetSec) > 0.015) {
               audio.currentTime = targetSec;
             }
-            this.lastRawAudioTimeSec = targetSec;
-            this.lastPerfNowMs =
+            const nowPerf =
               typeof performance !== 'undefined' ? performance.now() : Date.now();
+            this.lastRawAudioTimeSec = targetSec;
+            this.lastPerfNowMs = nowPerf;
+            this.seekFloorMergedIdx = safeResumeIdx;
+            this.seekFloorUntilPerfMs = nowPerf + 140;
             hasAppliedInitialSeek = true;
           } catch {
             // Retried in loadedmetadata / canplay if media wasn't seekable yet
@@ -2207,6 +2495,9 @@ export class NeuralTTSEngine {
         )
           return;
         this.consecutiveFailureCount = 0;
+        audio.muted = false;
+        audio.volume = 1.0;
+        this.audioLeveler.resumeIfNeeded();
         const playRatio = this.state.rate / (this.baseSynthesisRate || 1.0);
         try {
           audio.preservesPitch = true;
@@ -2601,6 +2892,7 @@ export class NeuralTTSEngine {
 
       utterance.onboundary = (ev) => {
         if (cancelled || currentSession !== this.sessionCounter) return;
+        if (ev.name && ev.name !== 'word') return;
         sawBoundary = true;
         const charIdx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
         let matched = offsets[0]?.wordIdx ?? 0;
@@ -2925,11 +3217,20 @@ export class NeuralTTSEngine {
     this.state.isPaused = false;
     if (this.state.paragraphId && this.state.wordIndex >= 0) {
       this.applyDomHighlight(this.state.paragraphId, this.state.wordIndex);
+      if (this.activeMergedWordIndex >= 0) {
+        const nowPerf =
+          typeof performance !== 'undefined' ? performance.now() : Date.now();
+        this.seekFloorMergedIdx = this.activeMergedWordIndex;
+        this.seekFloorUntilPerfMs = nowPerf + 120;
+      }
     }
     this.emit();
     if (this.activeBrowserFallback) {
       this.activeBrowserFallback.resume();
     } else if (this.audioElement) {
+      this.audioElement.muted = false;
+      this.audioElement.volume = 1.0;
+      this.audioLeveler.resumeIfNeeded();
       this.audioElement.play().catch(() => {});
       this.startSyncLoop(
         this.sessionCounter,
@@ -2974,6 +3275,8 @@ export class NeuralTTSEngine {
     this.activeHasExactBoundaries = false;
     this.activeCacheKey = null;
     this.lastRawAudioTimeSec = -1;
+    this.seekFloorMergedIdx = -1;
+    this.seekFloorUntilPerfMs = 0;
 
     if (this.audioElement) {
       try {
@@ -2983,6 +3286,7 @@ export class NeuralTTSEngine {
     }
 
     if (clearCallback) {
+      this.audioLeveler.resetToUnity();
       this.consecutiveFailureCount = 0;
       this.onParagraphFinished = null;
       this.cancelPendingPrefetch();
@@ -3038,6 +3342,7 @@ export class NeuralTTSEngine {
           0.5,
           Math.min(2.0, relativeRate)
         );
+        this.lastRawAudioTimeSec = -1;
       } catch {}
     }
 
@@ -3175,10 +3480,13 @@ export class NeuralTTSEngine {
       if (Number.isFinite(targetWord.start) && targetWord.start >= 0) {
         try {
           const preRollSec = Math.max(0, (targetWord.start - 8) / 1000);
+          const nowPerf =
+            typeof performance !== 'undefined' ? performance.now() : Date.now();
           this.audioElement.currentTime = preRollSec;
           this.lastRawAudioTimeSec = this.audioElement.currentTime;
-          this.lastPerfNowMs =
-            typeof performance !== 'undefined' ? performance.now() : Date.now();
+          this.lastPerfNowMs = nowPerf;
+          this.seekFloorMergedIdx = spokenIdx;
+          this.seekFloorUntilPerfMs = nowPerf + 140;
         } catch {}
       }
       if (autoResume && this.state.isPaused) {
@@ -3316,6 +3624,11 @@ export class NeuralTTSEngine {
 
   public setSkipCitations(skip: boolean) {
     this.cancelClientPrewarmPull();
+    this.lastPrewarmSignature = '';
+    if (this.prewarmAbortController) {
+      this.prewarmAbortController.abort();
+      this.prewarmAbortController = null;
+    }
     this.state.skipCitations = Boolean(skip);
 
     if (
