@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build & Release Lector
 
 on:
   push:
@@ -6,13 +6,44 @@ on:
       - main
   workflow_dispatch:
 
+env:
+  LECTOR_RELEASE_VERSION: "1.10"
+  LECTOR_SEMVER: "1.10.0"
+
 permissions:
   contents: write
 
 jobs:
-  build-apk:
-    name: Build Lector APK
+  verify:
+    name: Verify (Lint, Test & Build)
     runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build web bundle
+        run: npm run build
+
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    needs: verify
 
     steps:
       - name: Checkout repository
@@ -58,26 +89,285 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          LECTOR_VERSION_NAME: ${{ env.LECTOR_RELEASE_VERSION }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload APK artifact
+      - name: Stage Android APK
+        run: |
+          mkdir -p release-assets
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-android.apk"
+          ls -lh release-assets/
+
+      - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lector-android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: release-android
+          path: release-assets/*
           if-no-files-found: error
 
-      - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Lector-v1.0.${{ github.run_number }}.apk
+  build-ios:
+    name: Build iOS IPA (Unsigned)
+    runs-on: macos-15
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.LECTOR_SERVER_URL }}
+        run: npm run build
+
+      - name: Sync Capacitor iOS project
+        run: npx cap sync ios
+
+      - name: Build unsigned Release archive
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath ios/build/Lector.xcarchive \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            MARKETING_VERSION="${{ env.LECTOR_SEMVER }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            archive
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p ios/build/ipa/Payload release-assets
+          cp -R ios/build/Lector.xcarchive/Products/Applications/App.app ios/build/ipa/Payload/
+          (cd ios/build/ipa && zip -qry ../../release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-ios-unsigned.ipa Payload)
+          ls -lh release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-ios-unsigned.ipa
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-desktop-mac:
+    name: Build Desktop (macOS)
+    runs-on: macos-15
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web bundle for desktop
+        env:
+          VITE_API_BASE_URL: ""
+        run: npm run build
+
+      - name: Prepare desktop distribution
+        env:
+          LECTOR_SERVER_URL: ${{ vars.LECTOR_SERVER_URL }}
+        run: node desktop/scripts/prepare-dist.mjs
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build macOS installers
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run build:mac
+
+      - name: Stage and verify macOS artifacts
+        run: |
+          mkdir -p release-assets
+          cp release-desktop/*.dmg release-assets/
+          test -f "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-mac-arm64.dmg"
+          test -f "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-mac-x64.dmg"
+          ls -lh release-assets/
+
+      - name: Upload macOS desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-mac
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-desktop-win:
+    name: Build Desktop (Windows)
+    runs-on: windows-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web bundle for desktop
+        env:
+          VITE_API_BASE_URL: ""
+        run: npm run build
+
+      - name: Prepare desktop distribution
+        env:
+          LECTOR_SERVER_URL: ${{ vars.LECTOR_SERVER_URL }}
+        run: node desktop/scripts/prepare-dist.mjs
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows installers
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run build:win
+
+      - name: Stage and verify Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item -Path release-desktop/*.exe -Destination release-assets/ -Force
+          $expected = @(
+            "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-win-setup.exe",
+            "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-win-portable.exe"
+          )
+          foreach ($file in $expected) {
+            if (-not (Test-Path $file)) {
+              Write-Error "Missing expected Windows artifact: $file"
+              exit 1
+            }
+          }
+          Get-ChildItem -Path release-assets
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-win
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-desktop-linux:
+    name: Build Desktop (Linux)
+    runs-on: ubuntu-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web bundle for desktop
+        env:
+          VITE_API_BASE_URL: ""
+        run: npm run build
+
+      - name: Prepare desktop distribution
+        env:
+          LECTOR_SERVER_URL: ${{ vars.LECTOR_SERVER_URL }}
+        run: node desktop/scripts/prepare-dist.mjs
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Linux packages
+        working-directory: desktop
+        run: npm run build:linux
+
+      - name: Stage and verify Linux artifacts
+        run: |
+          mkdir -p release-assets
+          cp release-desktop/*.AppImage release-desktop/*.deb release-assets/
+          test -f "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-linux.AppImage"
+          test -f "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-linux.deb"
+          ls -lh release-assets/
+
+      - name: Upload Linux desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-linux
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs:
+      - build-android
+      - build-ios
+      - build-desktop-mac
+      - build-desktop-win
+      - build-desktop-linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release assets
+        run: |
+          ls -lh release-assets/
+          ASSET_COUNT=$(find release-assets -maxdepth 1 -type f | wc -l)
+          echo "Found $ASSET_COUNT release asset(s)"
+          if [ "$ASSET_COUNT" -lt 8 ]; then
+            echo "Expected at least 8 release assets, found $ASSET_COUNT" >&2
+            exit 1
+          fi
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Lector v1.0.${{ github.run_number }}
+          tag_name: v${{ env.LECTOR_RELEASE_VERSION }}
+          name: Lector v${{ env.LECTOR_RELEASE_VERSION }}
           target_commitish: ${{ github.sha }}
           make_latest: true
           body_path: RELEASE_NOTES.md
-          files: Lector-v1.0.${{ github.run_number }}.apk
+          files: release-assets/*

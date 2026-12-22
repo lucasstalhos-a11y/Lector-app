@@ -2,6 +2,7 @@ apply plugin: 'com.android.application'
 
 // Each GitHub build gets a higher version so Android installs it as an update.
 def lectorRunNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+def lectorVersionName = System.getenv("LECTOR_VERSION_NAME") ?: "1.10"
 
 android {
     namespace = "com.studielasare.lectorai"
@@ -11,7 +12,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode lectorRunNumber
-        versionName "1.0.${lectorRunNumber}"
+        versionName lectorVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

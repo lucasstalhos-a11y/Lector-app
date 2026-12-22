@@ -65,6 +65,7 @@ app.use((req, res, next) => {
   const isLocalOrigin =
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
     origin === 'capacitor://localhost' ||
+    origin === 'lector://app' ||
     origin.endsWith('.onrender.com') ||
     origin.endsWith('.run.app') ||
     origin.endsWith('.google.com');

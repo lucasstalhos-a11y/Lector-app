@@ -10,6 +10,7 @@ import {
   EnvironmentSignals,
   detectEnvironmentFromSignals,
 } from '../services/environmentDetector';
+import { isDesktopAppShell } from '../services/androidNative';
 
 function safeMatchMedia(query: string): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -39,6 +40,7 @@ export function readBrowserEnvironmentSignals(): EnvironmentSignals {
       userAgent: '',
       isNativeCapacitor: false,
       capacitorPlatform: 'web',
+      isDesktopApp: false,
       isStandalonePwa: false,
     };
   }
@@ -87,6 +89,7 @@ export function readBrowserEnvironmentSignals(): EnvironmentSignals {
     userAgent: nav.userAgent || '',
     isNativeCapacitor,
     capacitorPlatform,
+    isDesktopApp: isDesktopAppShell(),
     isStandalonePwa,
   };
 }

@@ -15,6 +15,34 @@ export function isAndroidNative(): boolean {
   }
 }
 
+export function isIosNative(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'ios'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isDesktopAppShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const win = window as unknown as {
+      lectorDesktop?: { isDesktop?: boolean };
+    };
+    if (win.lectorDesktop?.isDesktop === true) return true;
+  } catch {
+    // Ignore access errors
+  }
+  return (
+    typeof navigator !== 'undefined' &&
+    /\bElectron\//i.test(navigator.userAgent || '')
+  );
+}
+
 export function isNativeMobileShell(): boolean {
   try {
     return typeof window !== 'undefined' && Capacitor.isNativePlatform();
@@ -26,15 +54,21 @@ export function isNativeMobileShell(): boolean {
 export async function syncAndroidStatusBar(theme: ReaderTheme): Promise<void> {
   if (!isNativeMobileShell()) return;
   try {
-    await StatusBar.setOverlaysWebView({ overlay: true });
+    if (isAndroidNative()) {
+      await StatusBar.setOverlaysWebView({ overlay: true }).catch(
+        () => undefined
+      );
+    }
     if (theme === 'dark') {
       await StatusBar.setStyle({ style: Style.Dark });
     } else {
       await StatusBar.setStyle({ style: Style.Light });
     }
-    await StatusBar.setBackgroundColor({ color: '#00000000' }).catch(
-      () => undefined
-    );
+    if (isAndroidNative()) {
+      await StatusBar.setBackgroundColor({ color: '#00000000' }).catch(
+        () => undefined
+      );
+    }
   } catch {
     // Ignore when StatusBar plugin is unavailable on web preview
   }
@@ -45,7 +79,11 @@ export async function setNativeImmersiveFullscreen(
 ): Promise<void> {
   if (!isNativeMobileShell()) return;
   try {
-    await StatusBar.setOverlaysWebView({ overlay: true });
+    if (isAndroidNative()) {
+      await StatusBar.setOverlaysWebView({ overlay: true }).catch(
+        () => undefined
+      );
+    }
     if (immersive) {
       await StatusBar.hide();
     } else {
@@ -92,7 +130,7 @@ export async function syncBrowserFullscreen(enter: boolean): Promise<void> {
 export function registerAndroidBackButtonHandler(
   shouldHandleAndConsume: () => boolean
 ): () => void {
-  if (!isNativeMobileShell()) {
+  if (!isAndroidNative()) {
     return () => {};
   }
 

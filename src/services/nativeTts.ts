@@ -346,7 +346,8 @@ export function mapRangeStartToWordIndex(
 export function formatNativeTtsErrorMessage(
   err: unknown,
   lang: string,
-  languageUnsupported: boolean = false
+  languageUnsupported: boolean = false,
+  platformOverride?: 'ios' | 'android'
 ): string {
   const langName = getDisplayLanguageName(lang);
   const raw = err instanceof Error ? err.message : String(err || '');
@@ -355,6 +356,19 @@ export function formatNativeTtsErrorMessage(
     languageUnsupported ||
     /not supported|missing|language|locale|voice/i.test(raw)
   ) {
+    const isIos =
+      platformOverride === 'ios' ||
+      (!platformOverride &&
+        (() => {
+          try {
+            return Capacitor.getPlatform() === 'ios';
+          } catch {
+            return false;
+          }
+        })());
+    if (isIos) {
+      return `${langName} voice is not available on this device. Install ${langName} voices in iOS Settings → Accessibility → Spoken Content → Voices.`;
+    }
     return `${langName} voice is not available on this device. Install ${langName} speech data in Android settings.`;
   }
 

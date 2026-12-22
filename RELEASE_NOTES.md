@@ -1,22 +1,14 @@
-## Lector v1.0.9 — What's new
+## Lector v1.10 — What's new
 
-### Study & Library Features
-- **Unified Study Drawer:** Open a single slide-over panel from the top bar (or Display & Tools on phones) with three tabs:
-  - **Notes:** Browse, filter, jump to, edit, delete, copy, and export your highlights and margin notes as Markdown.
-  - **Outline / TOC:** Navigate PDF bookmarks/outline (with automatic heading fallback) and see your active section highlighted as you read.
-  - **Bookmarks:** 1-tap bookmarking right next to the page jumper, with editable labels, page snippets, and quick jumps.
-- **Workspace JSON Backup & Restore:** Back up and restore your library metadata, extracted text, layout, folders, bookmarks, and annotations from the Library modal. Importing merges cleanly without erasing untouched PDFs. *(Raw PDF binary files are not included in JSON backups.)*
-- **Library Upgrades:** Search/filter PDFs and folders, sort by Recent / Title / Pages, rename PDFs inline, and import multiple `.pdf`, `.txt`, or `.md` files at once (via file picker or drag-and-drop) with a persistent progress banner.
-- **Search Upgrades:** Open search with `Ctrl/Cmd+F` or `Ctrl/Cmd+K`, clear queries with one tap, enjoy smoother debounced input, find matches inside margin notes and OCR text, and search across **All PDFs** with a scrollable results dropdown.
+### Downloads by Platform
+- **Android (Tablets & Phones):** `Lector-v1.10-android.apk` — open on your device to update directly over v1.0.9 (PDFs, underlines, notes, folders & bookmarks are kept).
+- **Apple iPhone & iPad (iOS):** `Lector-v1.10-ios-unsigned.ipa` — unsigned `.ipa` ready to sideload via **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
+- **macOS:** `Lector-v1.10-mac-arm64.dmg` (Apple Silicon M1–M4) & `Lector-v1.10-mac-x64.dmg` (Intel). Note: because the desktop build is unsigned, right-click → **Open** on first launch (or allow it in **System Settings → Privacy & Security**).
+- **Windows:** `Lector-v1.10-win-setup.exe` (installer) & `Lector-v1.10-win-portable.exe` (portable, no install needed).
+- **Linux:** `Lector-v1.10-linux.AppImage` & `Lector-v1.10-linux.deb`.
 
-### Reliability & Tablet Improvements
-- **Android-Safe Share / Copy Fallback:** Exporting Markdown notes or JSON backups uses native sharing on mobile/tablet and falls back to a clean Copy / Try Download sheet when direct downloads or sharing aren't available.
-- **Smarter Android Back Button:** Pressing Back closes open overlays, dialogs, the Study Drawer, word definition panel, underline popover, and focus mode in priority order before minimizing the app.
-- **Edge-to-Edge Safe Areas:** Improved safe-area inset handling across floating bars, dialogs, Study Drawer, export sheet, and install banner on Android displays.
-- **Data Safety & Crash Recovery:** Folder deletions now persist across reloads; crash recovery separates a safe UI cache clear from a confirmed full library erase; background layout upgrades never resurrect deleted PDFs; and storage-full warnings alert you if a PDF's binary pages cannot be cached offline.
-- **Interaction & Key Scoping Fixes:** Resolved underline selection-vs-click races, awaited highlight deletes during merges, clamped saved page numbers to document bounds, and scoped `Escape` inside inline inputs so the whole Library modal doesn't close unexpectedly.
-- **Screen Wake Lock Polish:** Re-acquires the wake lock automatically when returning to the app during read-aloud playback.
-- **Theme Flash & Sepia Contrast Fixes:** Eliminated dark/sepia startup flash before first paint and refined sepia surface contrast across Word Definitions, Library, Study Drawer, Search, Shortcuts, and the Underline popover.
-- **Performance & Memory Polish:** Added `pdfPage.cleanup()` and canvas unmount cleanup, prevented unnecessary full-PDF re-renders when toggling underline mode, and removed unused prop memo-busting on the reader pane.
-
-Download the APK below and open it on your tablet to update. Your PDFs and underlines are kept.
+### Cross-Platform Glitch & Reliability Adjustments in v1.10
+- **iOS Studio Read-Aloud Audio Fix:** Fixed the iOS WebKit Web Audio silence bug by bypassing `MediaElementAudioSourceNode` on iPhone and iPad, enabling inline audio playback (`playsinline` / `webkit-playsinline`), and configuring iOS background audio mode so studio read-aloud plays reliably.
+- **iOS & Android Platform Polish:** Fixed iOS Status Bar theming and immersive fullscreen (no longer blocked by Android-only `setOverlaysWebView` and `setBackgroundColor` calls), scoped the Android back-button handler strictly to Android, and added iOS-specific voice installation guidance (`Settings → Accessibility → Spoken Content → Voices`).
+- **Clean App Updates (No Stale Service Workers):** Scoped Service Worker registration strictly to web browsers and unregisters stale registrations inside native/desktop shells, preventing cached bundles from sticking around after updates on Android, iOS, and Desktop.
+- **Dedicated Desktop App Shell (macOS, Windows & Linux):** Runs on a stable `lector://app` origin so your local library and IndexedDB persist across updates with zero port conflicts. Includes a built-in zero-CORS voice server proxy with automatic cold-start warmup, macOS/Windows/Linux Edit shortcuts (`Cmd/Ctrl+C/V/A`), native OS file downloads even in narrow windows, external links opening in your default browser, persisted window size and position, a single-instance lock, and no browser "Install App" banner inside the desktop app.

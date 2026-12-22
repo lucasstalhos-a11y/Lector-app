@@ -1,6 +1,11 @@
 export type DeviceType = 'phone' | 'tablet' | 'desktop';
 export type ScreenOrientation = 'portrait' | 'landscape';
-export type RuntimeHost = 'native-android' | 'native-ios' | 'pwa' | 'browser';
+export type RuntimeHost =
+  | 'native-android'
+  | 'native-ios'
+  | 'desktop-app'
+  | 'pwa'
+  | 'browser';
 export type InputMode = 'touch' | 'hybrid' | 'mouse';
 export type ChromeMode = 'compact-landscape' | 'phone' | 'tablet' | 'desktop';
 
@@ -21,6 +26,7 @@ export interface EnvironmentSignals {
   userAgent?: string;
   isNativeCapacitor?: boolean;
   capacitorPlatform?: string;
+  isDesktopApp?: boolean;
   isStandalonePwa?: boolean;
 }
 
@@ -51,6 +57,7 @@ export interface AppEnvironment {
   height: number;
   dpr: number;
   isNative: boolean;
+  isDesktopApp: boolean;
   isPwa: boolean;
   isBrowser: boolean;
   isPhone: boolean;
@@ -82,6 +89,9 @@ export function classifyRuntimeHost(signals: EnvironmentSignals): RuntimeHost {
     const plat = (signals.capacitorPlatform || '').toLowerCase();
     if (plat === 'ios') return 'native-ios';
     return 'native-android';
+  }
+  if (signals.isDesktopApp) {
+    return 'desktop-app';
   }
   if (signals.isStandalonePwa) {
     return 'pwa';
@@ -368,6 +378,7 @@ export function detectEnvironmentFromSignals(
     height,
     dpr,
     isNative: runtime === 'native-android' || runtime === 'native-ios',
+    isDesktopApp: runtime === 'desktop-app',
     isPwa: runtime === 'pwa',
     isBrowser: runtime === 'browser',
     isPhone: device === 'phone',

@@ -818,7 +818,8 @@ export default function App() {
       content: markdown,
       mimeType: 'text/markdown;charset=utf-8',
       title,
-      preferMobileShare: env.isNative || env.isPhone || env.isTablet,
+      preferMobileShare:
+        !env.isDesktopApp && (env.isNative || env.isPhone || env.isTablet),
     });
     if (res.needsFallbackSheet) {
       setExportFallbackPayload({
@@ -840,6 +841,7 @@ export default function App() {
   }, [
     currentDocument,
     highlights,
+    env.isDesktopApp,
     env.isNative,
     env.isPhone,
     env.isTablet,
@@ -888,7 +890,8 @@ export default function App() {
         content: jsonString,
         mimeType: 'application/json;charset=utf-8',
         title,
-        preferMobileShare: env.isNative || env.isPhone || env.isTablet,
+        preferMobileShare:
+          !env.isDesktopApp && (env.isNative || env.isPhone || env.isTablet),
       });
       if (res.needsFallbackSheet) {
         setExportFallbackPayload({
@@ -911,7 +914,15 @@ export default function App() {
       const msg = err instanceof Error ? err.message : 'Backup export failed';
       showToast(`Backup failed: ${msg}`);
     }
-  }, [folders, bookmarks, env.isNative, env.isPhone, env.isTablet, showToast]);
+  }, [
+    folders,
+    bookmarks,
+    env.isDesktopApp,
+    env.isNative,
+    env.isPhone,
+    env.isTablet,
+    showToast,
+  ]);
 
   const handleImportWorkspaceBackup = useCallback(
     async (file: File) => {

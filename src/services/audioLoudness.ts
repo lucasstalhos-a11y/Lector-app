@@ -64,6 +64,21 @@ export function computeTargetLoudnessGain(
   );
 }
 
+export function shouldBypassWebAudioForIosWebKit(
+  ua?: string,
+  maxTouchPoints?: number
+): boolean {
+  const resolvedUa =
+    ua ?? (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  const resolvedTouchPoints =
+    maxTouchPoints ??
+    (typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0);
+  return (
+    /iPhone|iPad|iPod/i.test(resolvedUa) ||
+    (/\bMacintosh\b/i.test(resolvedUa) && resolvedTouchPoints > 1)
+  );
+}
+
 /**
  * Persistent Web Audio signal chain attached once to the engine's HTMLAudioElement:
  *   MediaElementSource -> 80Hz High-Pass -> Pre-Gain Analyser -> Voice-Gated AGC Gain
@@ -81,6 +96,10 @@ export class BroadcastAudioLeveler {
 
   public attach(audioEl: HTMLAudioElement): boolean {
     if (this.disabled || typeof window === 'undefined') return false;
+    if (shouldBypassWebAudioForIosWebKit()) {
+      this.disabled = true;
+      return false;
+    }
     if (this.attachedEl === audioEl && this.ctx) {
       this.resumeIfNeeded();
       return true;

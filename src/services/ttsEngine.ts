@@ -1563,6 +1563,8 @@ export class NeuralTTSEngine {
       const el = new Audio();
       el.preload = 'auto';
       el.crossOrigin = 'anonymous';
+      el.setAttribute('playsinline', 'true');
+      el.setAttribute('webkit-playsinline', 'true');
       el.volume = 1.0;
       this.persistentAudio = el;
     }

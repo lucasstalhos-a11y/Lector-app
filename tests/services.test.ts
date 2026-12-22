@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 
 import {
   isAcademicCitationSegment,
@@ -4245,3 +4247,269 @@ test('Local Export: sanitizes filenames, downloads on desktop, cascades mobile s
     URL.revokeObjectURL = originalRevokeObjectURL;
   }
 });
+
+test('Environment Detector: classifies desktop-app runtime and remains backwards-compatible when omitted', () => {
+  const baseSignals = {
+    width: 1280,
+    height: 840,
+    coarsePointer: false,
+    finePointer: true,
+    canHover: true,
+    maxTouchPoints: 0,
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+  };
+
+  const desktopAppEnv = detectEnvironmentFromSignals({
+    ...baseSignals,
+    isDesktopApp: true,
+  });
+  assert.equal(desktopAppEnv.runtime, 'desktop-app');
+  assert.equal(desktopAppEnv.isDesktopApp, true);
+  assert.equal(desktopAppEnv.isNative, false);
+  assert.equal(desktopAppEnv.isBrowser, false);
+  assert.equal(desktopAppEnv.isPwa, false);
+
+  const browserEnv = detectEnvironmentFromSignals(baseSignals);
+  assert.equal(browserEnv.runtime, 'browser');
+  assert.equal(browserEnv.isDesktopApp, false);
+  assert.equal(browserEnv.isNative, false);
+  assert.equal(browserEnv.isBrowser, true);
+});
+
+test('Audio Loudness iOS WebKit Bypass: detects iPhone, iPad, iPod, and iPadOS desktop UA without bypassing desktop or Android', async () => {
+  const { shouldBypassWebAudioForIosWebKit } = await import(
+    '../src/services/audioLoudness.ts'
+  );
+
+  // iOS / iPadOS user agents should bypass Web Audio
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      5
+    ),
+    true
+  );
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (iPad; CPU OS 17_6 like Mac OS X) AppleWebKit/605.1.15 Version/17.6 Mobile/15E148 Safari/604.1',
+      5
+    ),
+    true
+  );
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (iPod touch; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      5
+    ),
+    true
+  );
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
+      5
+    ),
+    true
+  );
+
+  // Desktop macOS, Windows, Linux, and Android must NOT bypass Web Audio
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
+      0
+    ),
+    false
+  );
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      10
+    ),
+    false
+  );
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      0
+    ),
+    false
+  );
+  assert.equal(
+    shouldBypassWebAudioForIosWebKit(
+      'Mozilla/5.0 (Linux; Android 15; SM-X910) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      5
+    ),
+    false
+  );
+});
+
+test('Native TTS Error Formatting: returns platform-specific Settings guidance for iOS and Android', async () => {
+  const { formatNativeTtsErrorMessage } = await import(
+    '../src/services/nativeTts.ts'
+  );
+
+  const iosMsg = formatNativeTtsErrorMessage(
+    new Error('Language not supported'),
+    'sv-SE',
+    true,
+    'ios'
+  );
+  assert.equal(
+    iosMsg,
+    'Swedish voice is not available on this device. Install Swedish voices in iOS Settings → Accessibility → Spoken Content → Voices.'
+  );
+
+  const androidMsg = formatNativeTtsErrorMessage(
+    new Error('Language not supported'),
+    'sv-SE',
+    true,
+    'android'
+  );
+  assert.equal(
+    androidMsg,
+    'Swedish voice is not available on this device. Install Swedish speech data in Android settings.'
+  );
+
+  const genericMsg = formatNativeTtsErrorMessage(
+    new Error('Unknown failure'),
+    'it-IT',
+    false,
+    'ios'
+  );
+  assert.equal(
+    genericMsg,
+    'Read-aloud voice failed to start on this device (Italian).'
+  );
+});
+
+test('Desktop App API Client: identifies lector:// origins and preserves relative /synthesize proxy path', async () => {
+  const { isDesktopAppOrigin, resolveApiUrl } = await import(
+    '../src/services/apiClient.ts'
+  );
+
+  assert.equal(isDesktopAppOrigin('lector://app'), true);
+  assert.equal(isDesktopAppOrigin('https://example.com'), false);
+  assert.equal(isDesktopAppOrigin(undefined), false);
+
+  assert.equal(
+    resolveApiUrl('/synthesize', {
+      windowOrigin: 'lector://app',
+      envBaseUrl: '',
+      storedBaseUrl: '',
+    }),
+    '/synthesize'
+  );
+
+  assert.equal(
+    resolveApiUrl('/synthesize', {
+      windowOrigin: 'lector://app',
+      envBaseUrl: 'https://lector-voice-server.onrender.com/',
+      storedBaseUrl: '',
+    }),
+    'https://lector-voice-server.onrender.com/synthesize'
+  );
+});
+
+test('Desktop Protocol Utils: handles MIME types, proxied API paths, server URL normalization, and traversal-safe file resolution', () => {
+  const require = createRequire(import.meta.url);
+  const protocolUtils = require('../desktop/protocolUtils.cjs') as {
+    DEFAULT_VOICE_SERVER_URL: string;
+    getMimeTypeForPath: (filePath: string) => string;
+    isProxiedApiPath: (pathname: string) => boolean;
+    normalizeServerBaseUrl: (raw: unknown) => string;
+    resolveDistFilePath: (distRoot: string, urlPathname: string) => string | null;
+  };
+
+  // MIME types
+  assert.equal(
+    protocolUtils.getMimeTypeForPath('/assets/tesseract.wasm'),
+    'application/wasm'
+  );
+  assert.equal(
+    protocolUtils.getMimeTypeForPath('/assets/pdf.worker.mjs'),
+    'text/javascript; charset=utf-8'
+  );
+  assert.equal(
+    protocolUtils.getMimeTypeForPath('/cmaps/Identity-H.bcmap'),
+    'application/octet-stream'
+  );
+  assert.equal(
+    protocolUtils.getMimeTypeForPath('/index.html'),
+    'text/html; charset=utf-8'
+  );
+  assert.equal(
+    protocolUtils.getMimeTypeForPath('/icons/logo.svg'),
+    'image/svg+xml'
+  );
+  assert.equal(
+    protocolUtils.getMimeTypeForPath('/file.unknownext'),
+    'application/octet-stream'
+  );
+
+  // Proxied API path matching
+  assert.equal(protocolUtils.isProxiedApiPath('/synthesize'), true);
+  assert.equal(protocolUtils.isProxiedApiPath('/api/health'), true);
+  assert.equal(protocolUtils.isProxiedApiPath('/assets/app.js'), false);
+
+  // Server base URL normalization
+  assert.equal(
+    protocolUtils.normalizeServerBaseUrl('https://voice.example.com///'),
+    'https://voice.example.com'
+  );
+  assert.equal(
+    protocolUtils.normalizeServerBaseUrl('http://localhost:3000/'),
+    'http://localhost:3000'
+  );
+  assert.equal(
+    protocolUtils.normalizeServerBaseUrl(''),
+    protocolUtils.DEFAULT_VOICE_SERVER_URL
+  );
+  assert.equal(
+    protocolUtils.normalizeServerBaseUrl('ftp://invalid.example.com'),
+    protocolUtils.DEFAULT_VOICE_SERVER_URL
+  );
+  assert.equal(
+    protocolUtils.normalizeServerBaseUrl(null),
+    protocolUtils.DEFAULT_VOICE_SERVER_URL
+  );
+
+  // Safe dist file resolution
+  const distRoot = path.resolve('/tmp/lector-test/dist');
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '/'),
+    path.join(distRoot, 'index.html')
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '/assets/app.js'),
+    path.join(distRoot, 'assets', 'app.js')
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '/../../etc/passwd'),
+    null
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '../../etc/passwd'),
+    null
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '/%2e%2e/%2e%2e/etc/passwd'),
+    null
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '/index.html\0.js'),
+    null
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '/index.html%00.js'),
+    null
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath(distRoot, '/../dist-evil/secret.js'),
+    null
+  );
+  assert.equal(
+    protocolUtils.resolveDistFilePath('/tmp/dist', '/../dist-evil/secret.js'),
+    null
+  );
+});
+

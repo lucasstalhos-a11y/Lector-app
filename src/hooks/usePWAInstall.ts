@@ -1,5 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import { isNativeMobileShell } from '../services/androidNative';
+import {
+  isNativeMobileShell,
+  isDesktopAppShell,
+} from '../services/androidNative';
 import {
   INSTALL_BOX_STORAGE_KEY,
   detectInstallPlatform,
@@ -35,7 +38,7 @@ interface RelatedApplication {
 
 export function detectIsStandaloneInstalled(): boolean {
   if (typeof window === 'undefined') return false;
-  if (isNativeMobileShell()) return true;
+  if (isNativeMobileShell() || isDesktopAppShell()) return true;
 
   const displayModes = [
     '(display-mode: standalone)',
@@ -90,7 +93,9 @@ export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const [isInIframe] = useState<boolean>(() => detectIsEmbeddedInIframe());
-  const [isNativeApp] = useState<boolean>(() => isNativeMobileShell());
+  const [isNativeApp] = useState<boolean>(
+    () => isNativeMobileShell() || isDesktopAppShell()
+  );
   const [isInstalled, setIsInstalled] = useState<boolean>(() =>
     detectIsStandaloneInstalled()
   );
@@ -101,7 +106,7 @@ export function usePWAInstall() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (isNativeMobileShell()) {
+    if (isNativeMobileShell() || isDesktopAppShell()) {
       setIsInstalled(true);
       return;
     }

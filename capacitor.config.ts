@@ -16,6 +16,11 @@ const config: CapacitorConfig = {
     captureInput: true,
     webContentsDebuggingEnabled: false,
   },
+  ios: {
+    contentInset: 'never',
+    allowsLinkPreview: false,
+    scrollEnabled: true,
+  },
   plugins: {
     CapacitorHttp: {
       enabled: true,

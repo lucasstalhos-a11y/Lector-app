@@ -16,10 +16,15 @@ export function isCapacitorOrigin(origin?: string): boolean {
   );
 }
 
+export function isDesktopAppOrigin(origin?: string): boolean {
+  return Boolean(origin && origin.startsWith('lector://'));
+}
+
 /**
  * Resolves relative Express API routes (`/synthesize`, `/api/ai/*`) cleanly across:
  * - Standard web / Android PWA / TWA (same-origin relative path)
- * - Capacitor Android native WebView (prefixes configured `VITE_API_BASE_URL` or user server URL)
+ * - Electron desktop shell (`lector://app` custom protocol proxy unless explicit URL set)
+ * - Capacitor Android/iOS native WebView (prefixes configured `VITE_API_BASE_URL` or user server URL)
  */
 export function resolveApiUrl(
   path: string,
@@ -63,6 +68,10 @@ export function resolveApiUrl(
 
   if (explicitBase) {
     return `${explicitBase}${normalizedPath}`;
+  }
+
+  if (isDesktopAppOrigin(origin)) {
+    return normalizedPath;
   }
 
   if (isNative) {
