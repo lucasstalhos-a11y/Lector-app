@@ -109,6 +109,61 @@ export function computeWheelZoomTarget(
 }
 
 /**
+ * Computes Euclidean pixel distance between two touch points.
+ */
+export function computeTouchPinchDistance(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return 0;
+  }
+  return Math.hypot(x2 - x1, y2 - y1);
+}
+
+/**
+ * Computes the screen-space midpoint between two touch points.
+ */
+export function computeTouchPinchMidpoint(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): { x: number; y: number } {
+  return {
+    x: (x1 + x2) / 2,
+    y: (y1 + y2) / 2,
+  };
+}
+
+/**
+ * Computes the next continuous zoom percentage from a two-finger touch pinch gesture.
+ */
+export function computePinchZoomTarget(
+  startZoom: number,
+  startDistance: number,
+  currentDistance: number
+): number {
+  if (
+    !Number.isFinite(startZoom) ||
+    !Number.isFinite(startDistance) ||
+    !Number.isFinite(currentDistance) ||
+    startDistance < 10 ||
+    currentDistance <= 0
+  ) {
+    return clampZoom(startZoom);
+  }
+  return clampZoom(startZoom * (currentDistance / startDistance));
+}
+
+/**
  * Computes a crisp PDF.js render scale and canvas pixel size while respecting
  * GPU memory and maximum edge limits so zooming up to 250% never freezes the browser.
  */

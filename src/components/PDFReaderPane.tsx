@@ -67,9 +67,10 @@ import {
   HOVER_ENCYCLOPEDIA_DELAY_MS,
   HOVER_PREFETCH_DELAY_MS,
   WordSidebarMode,
-  hasPointerMovedPastDeadzone,
+  isHoverCapablePointerType,
   isHoverableWordToken,
   shouldDismissSidebarOnPointerMove,
+  shouldKeepHoverForSameWord,
 } from '../services/hoverWordPolicy';
 import {
   classifySelectionAgainstUnderlines,
@@ -86,6 +87,9 @@ import {
   clampZoom,
   snapZoomLevel,
   computeWheelZoomTarget,
+  computeTouchPinchDistance,
+  computeTouchPinchMidpoint,
+  computePinchZoomTarget,
   computeSafeCanvasRenderDimensions,
 } from '../services/sliderUtils';
 import {
@@ -1579,6 +1583,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   const highlightsRef = useRef<HighlightAnnotation[]>(highlights);
   highlightsRef.current = highlights;
   const lastSelectionMouseUpMsRef = useRef<number>(0);
+  const lastPinchEndMsRef = useRef<number>(0);
+  const dismissHoverSidebarRef = useRef<() => void>(() => {});
 
   const [isAudioSettingsOpen, setIsAudioSettingsOpen] =
     useState<boolean>(false);
@@ -1630,6 +1636,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         return true;
       }
       if (selectedWordTargetRef.current !== null) {
+        wordSidebarModeRef.current = 'pinned';
+        hoverWordKeyRef.current = null;
+        hoverAnchorRef.current = null;
+        setWordSidebarMode('pinned');
         setSelectedWordTarget(null);
         return true;
       }
@@ -2653,23 +2663,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
     };
 
-    const handleCtrlWheelZoom = (e: WheelEvent) => {
-      if (!e.ctrlKey || disableGlobalShortcuts) return;
-
-      // Always prevent native browser zoom while zooming the document
-      e.preventDefault();
-      e.stopPropagation();
-
-      lastManualWheelMsRef.current = Date.now();
-      cancelFollowCamera();
-
-      const nextTarget = computeWheelZoomTarget(
-        liveZoomTargetRef.current,
-        e.deltaY,
-        e.deltaMode
-      );
-      liveZoomTargetRef.current = nextTarget;
-
+    const beginGpuZoomAtPoint = (
+      clientX: number,
+      clientY: number,
+      nextTarget: number
+    ) => {
       const contentEl = zoomContentRef.current;
       if (!isWheelZoomingRef.current && contentEl) {
         isWheelZoomingRef.current = true;
@@ -2694,37 +2692,60 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         const centeredOriginX = colRect.left + colRect.width / 2 - rect.left;
         const clampedCursorOriginX = Math.max(
           colRect.left - rect.left,
-          Math.min(colRect.right - rect.left, e.clientX - rect.left)
+          Math.min(colRect.right - rect.left, clientX - rect.left)
         );
         const originX = lockedCenterX ? centeredOriginX : clampedCursorOriginX;
-        const originY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        const originY = Math.max(0, Math.min(rect.height, clientY - rect.top));
         const anchorClientX = lockedCenterX
           ? containerRect
             ? containerRect.left + containerRect.width / 2
             : colRect.left + colRect.width / 2
-          : e.clientX;
+          : clientX;
 
         zoomOriginRef.current = {
           originX,
           originY,
           clientX: anchorClientX,
-          clientY: e.clientY,
+          clientY,
           lockedCenterX,
         };
         contentEl.style.transformOrigin = `${originX}px ${originY}px`;
         contentEl.style.willChange = 'transform';
       }
+    };
 
+    const showZoomHud = (targetZoom: number) => {
       if (zoomHudHideTimerRef.current !== null) {
         clearTimeout(zoomHudHideTimerRef.current);
         zoomHudHideTimerRef.current = null;
       }
       const hud = zoomHudRef.current;
       if (hud) {
-        hud.textContent = `${snapZoomLevel(nextTarget)}%`;
+        hud.textContent = `${snapZoomLevel(targetZoom)}%`;
         hud.style.opacity = '1';
         hud.style.transform = 'translate(-50%, 0) scale(1)';
       }
+    };
+
+    const handleCtrlWheelZoom = (e: WheelEvent) => {
+      if (!e.ctrlKey || disableGlobalShortcuts) return;
+
+      // Always prevent native browser zoom while zooming the document
+      e.preventDefault();
+      e.stopPropagation();
+
+      lastManualWheelMsRef.current = Date.now();
+      cancelFollowCamera();
+
+      const nextTarget = computeWheelZoomTarget(
+        liveZoomTargetRef.current,
+        e.deltaY,
+        e.deltaMode
+      );
+      liveZoomTargetRef.current = nextTarget;
+
+      beginGpuZoomAtPoint(e.clientX, e.clientY, nextTarget);
+      showZoomHud(nextTarget);
 
       if (zoomAnimRafRef.current === null) {
         zoomAnimRafRef.current = requestAnimationFrame(runZoomFrame);
@@ -2739,9 +2760,126 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }, 145);
     };
 
+    let isPinchActive = false;
+    let pinchStartDist = 0;
+    let pinchStartZoom = committedZoomRef.current;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (disableGlobalShortcuts || e.touches.length !== 2) return;
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = computeTouchPinchDistance(
+        t0.clientX,
+        t0.clientY,
+        t1.clientX,
+        t1.clientY
+      );
+      if (dist < 12) return;
+
+      e.preventDefault();
+      if (zoomCommitTimerRef.current !== null) {
+        clearTimeout(zoomCommitTimerRef.current);
+        zoomCommitTimerRef.current = null;
+      }
+      if (zoomAnimRafRef.current !== null) {
+        cancelAnimationFrame(zoomAnimRafRef.current);
+        zoomAnimRafRef.current = null;
+      }
+
+      cancelFollowCamera();
+      dismissHoverSidebarRef.current();
+      lastManualWheelMsRef.current = Date.now();
+
+      const mid = computeTouchPinchMidpoint(
+        t0.clientX,
+        t0.clientY,
+        t1.clientX,
+        t1.clientY
+      );
+      isPinchActive = true;
+      pinchStartDist = dist;
+      pinchStartZoom = isWheelZoomingRef.current
+        ? displayedZoomRef.current
+        : committedZoomRef.current;
+      liveZoomTargetRef.current = pinchStartZoom;
+
+      beginGpuZoomAtPoint(mid.x, mid.y, pinchStartZoom);
+      showZoomHud(pinchStartZoom);
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!isPinchActive || e.touches.length !== 2) return;
+      e.preventDefault();
+      lastManualWheelMsRef.current = Date.now();
+
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = computeTouchPinchDistance(
+        t0.clientX,
+        t0.clientY,
+        t1.clientX,
+        t1.clientY
+      );
+      const nextTarget = computePinchZoomTarget(
+        pinchStartZoom,
+        pinchStartDist,
+        dist
+      );
+      liveZoomTargetRef.current = nextTarget;
+      displayedZoomRef.current = nextTarget;
+
+      const contentEl = zoomContentRef.current;
+      if (contentEl) {
+        const ratio = nextTarget / Math.max(1, committedZoomRef.current);
+        contentEl.style.transform = `scale(${ratio.toFixed(4)})`;
+      }
+      if (zoomHudRef.current) {
+        zoomHudRef.current.textContent = `${snapZoomLevel(nextTarget)}%`;
+      }
+    };
+
+    const handleTouchEndOrCancel = (e: TouchEvent) => {
+      if (!isPinchActive || e.touches.length >= 2) return;
+      isPinchActive = false;
+      lastPinchEndMsRef.current = Date.now();
+      commitLiveWheelZoom();
+    };
+
+    const handleGestureStart = (e: Event) => {
+      if (!disableGlobalShortcuts) {
+        e.preventDefault();
+      }
+    };
+
+    const container = scrollContainerRef.current;
     window.addEventListener('wheel', handleCtrlWheelZoom, { passive: false });
+    if (container) {
+      container.addEventListener('touchstart', handleTouchStart, {
+        passive: false,
+      });
+      container.addEventListener('touchmove', handleTouchMove, {
+        passive: false,
+      });
+      container.addEventListener('touchend', handleTouchEndOrCancel, {
+        passive: true,
+      });
+      container.addEventListener('touchcancel', handleTouchEndOrCancel, {
+        passive: true,
+      });
+      container.addEventListener('gesturestart', handleGestureStart, {
+        passive: false,
+      });
+    }
     return () => {
       window.removeEventListener('wheel', handleCtrlWheelZoom);
+      if (container) {
+        container.removeEventListener('touchstart', handleTouchStart);
+        container.removeEventListener('touchmove', handleTouchMove);
+        container.removeEventListener('touchend', handleTouchEndOrCancel);
+        container.removeEventListener('touchcancel', handleTouchEndOrCancel);
+        container.removeEventListener('gesturestart', handleGestureStart);
+      }
+      isPinchActive = false;
       if (zoomAnimRafRef.current !== null) {
         cancelAnimationFrame(zoomAnimRafRef.current);
         zoomAnimRafRef.current = null;
@@ -3302,6 +3440,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       e.stopPropagation();
 
       if (Date.now() - lastSelectionMouseUpMsRef.current < 140) return;
+      if (Date.now() - lastPinchEndMsRef.current < 260) return;
 
       const selection = window.getSelection();
       const selectedStr = selection ? selection.toString().trim() : '';
@@ -3419,8 +3558,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   );
 
   // Delegated 60 FPS hover-encyclopedia controller:
-  // Works anytime (playing or paused), preloads at 280ms, opens side encyclopedia at 1.7s,
-  // and dismisses immediately as soon as the mouse moves past the 6px jitter deadzone.
+  // Works anytime (playing or paused) for mouse & stylus/pen, preloads at 280ms,
+  // opens side encyclopedia at 1.7s, keeps working after scroll/zoom/close,
+  // and dismisses smoothly when moving off the hovered word past the deadzone.
   const cancelHoverDwell = useCallback(() => {
     if (hoverDwellTimerRef.current !== null) {
       clearTimeout(hoverDwellTimerRef.current);
@@ -3442,10 +3582,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       wordSidebarModeRef.current === 'hover' &&
       selectedWordTargetRef.current !== null
     ) {
+      wordSidebarModeRef.current = 'pinned';
       setSelectedWordTarget(null);
       setWordSidebarMode('pinned');
     }
   }, []);
+  dismissHoverSidebarRef.current = dismissHoverSidebar;
 
   const armHoverForWordSpan = useCallback(
     (wordEl: HTMLElement, clientX: number, clientY: number) => {
@@ -3514,6 +3656,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         if (sel && sel.toString().trim().length >= 2) return;
 
         const cleanTok = cleanWordToken(rawToken) || rawToken;
+        wordSidebarModeRef.current = 'hover';
         setWordSidebarMode('hover');
         setSelectedWordTarget({
           word: cleanTok,
@@ -3527,16 +3670,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     [cancelHoverDwell]
   );
 
-  const handleReaderMouseOver = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      if (e.buttons !== 0) {
+  const handleReaderPointerOver = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isHoverCapablePointerType(e.pointerType)) return;
+      if ((e.buttons & 1) !== 0) {
         dismissHoverSidebar();
         return;
       }
-      const target = e.target as HTMLElement | null;
-      const wordEl = target?.closest<HTMLElement>(
-        '[data-para-id][data-word-idx]'
-      );
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const wordEl =
+        targetEl?.closest<HTMLElement>('[data-para-id][data-word-idx]') ?? null;
       if (!wordEl) {
         if (wordSidebarModeRef.current === 'hover') {
           dismissHoverSidebar();
@@ -3551,11 +3694,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       if (
         wordSidebarModeRef.current === 'hover' &&
         selectedWordTargetRef.current !== null &&
-        hoverWordKeyRef.current !== wordKey
+        !shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)
       ) {
         dismissHoverSidebar();
       }
-      if (hoverWordKeyRef.current === wordKey) {
+      if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
         return;
       }
       armHoverForWordSpan(wordEl, e.clientX, e.clientY);
@@ -3563,58 +3706,90 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     [armHoverForWordSpan, cancelHoverDwell, dismissHoverSidebar]
   );
 
-  const handleReaderMouseMove = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      if (e.buttons !== 0) {
+  const handleReaderPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isHoverCapablePointerType(e.pointerType)) return;
+      if ((e.buttons & 1) !== 0) {
         dismissHoverSidebar();
         return;
       }
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const wordEl =
+        targetEl?.closest<HTMLElement>('[data-para-id][data-word-idx]') ?? null;
+      const wordKey = wordEl
+        ? `${wordEl.dataset.paraId}:${wordEl.dataset.wordIdx}`
+        : null;
+
+      // 1. Temporary hover preview is already open
       if (
-        shouldDismissSidebarOnPointerMove(
-          wordSidebarModeRef.current,
-          selectedWordTargetRef.current !== null,
-          hoverAnchorRef.current,
-          e.clientX,
-          e.clientY
-        )
+        wordSidebarModeRef.current === 'hover' &&
+        selectedWordTargetRef.current !== null
       ) {
-        dismissHoverSidebar();
+        if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
+          hoverAnchorRef.current = { x: e.clientX, y: e.clientY };
+          return;
+        }
+        if (wordEl) {
+          dismissHoverSidebar();
+          armHoverForWordSpan(wordEl, e.clientX, e.clientY);
+          return;
+        }
+        if (
+          shouldDismissSidebarOnPointerMove(
+            wordSidebarModeRef.current,
+            true,
+            hoverAnchorRef.current,
+            e.clientX,
+            e.clientY
+          )
+        ) {
+          dismissHoverSidebar();
+        }
         return;
       }
-      // While dwelling before the 1.7s popup opens, reset dwell timer if pointer keeps moving across a word
-      if (
-        hoverDwellTimerRef.current !== null &&
-        hoverAnchorRef.current &&
-        hasPointerMovedPastDeadzone(
-          hoverAnchorRef.current.x,
-          hoverAnchorRef.current.y,
-          e.clientX,
-          e.clientY
-        )
-      ) {
-        const target = e.target as HTMLElement | null;
-        const wordEl = target?.closest<HTMLElement>(
-          '[data-para-id][data-word-idx]'
-        );
+
+      // 2. Dwell timer is currently running: never reset on slight drift within the same word
+      if (hoverDwellTimerRef.current !== null) {
+        if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
+          hoverAnchorRef.current = { x: e.clientX, y: e.clientY };
+          return;
+        }
         if (wordEl) {
           armHoverForWordSpan(wordEl, e.clientX, e.clientY);
         } else {
           cancelHoverDwell();
           hoverAnchorRef.current = null;
         }
+        return;
+      }
+
+      // 3. No dwell timer running (e.g., after scroll, pinch zoom, or closing pinned panel): re-arm
+      if (wordEl) {
+        armHoverForWordSpan(wordEl, e.clientX, e.clientY);
       }
     },
     [armHoverForWordSpan, cancelHoverDwell, dismissHoverSidebar]
   );
 
-  // Global mousemove / keydown safety net ONLY while temporary hover encyclopedia is open
-  // so moving the cursor anywhere on screen immediately dismisses the temporary hover panel.
+  // Global pointermove / blur safety net ONLY while temporary hover encyclopedia is open
+  // so moving the cursor away from the word immediately dismisses the temporary hover panel.
   const isHoverWordPreview =
     wordSidebarMode === 'hover' && selectedWordTarget !== null;
 
   useEffect(() => {
     if (!isHoverWordPreview) return;
-    const onWindowMouseMove = (ev: MouseEvent) => {
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      if (!isHoverCapablePointerType(ev.pointerType)) return;
+      const targetEl = ev.target instanceof Element ? ev.target : null;
+      const wordEl =
+        targetEl?.closest<HTMLElement>('[data-para-id][data-word-idx]') ?? null;
+      const wordKey = wordEl
+        ? `${wordEl.dataset.paraId}:${wordEl.dataset.wordIdx}`
+        : null;
+      if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
+        hoverAnchorRef.current = { x: ev.clientX, y: ev.clientY };
+        return;
+      }
       if (
         shouldDismissSidebarOnPointerMove(
           wordSidebarModeRef.current,
@@ -3628,10 +3803,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
     };
     const onWindowBlur = () => dismissHoverSidebar();
-    window.addEventListener('mousemove', onWindowMouseMove, { passive: true });
+    window.addEventListener('pointermove', onWindowPointerMove, {
+      passive: true,
+    });
     window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('blur', onWindowBlur);
     };
   }, [isHoverWordPreview, dismissHoverSidebar]);
@@ -4324,9 +4501,13 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       <div
         ref={scrollContainerRef}
         onScroll={handleScrollContainer}
-        onMouseOver={handleReaderMouseOver}
-        onMouseMove={handleReaderMouseMove}
-        onMouseLeave={dismissHoverSidebar}
+        onPointerOver={handleReaderPointerOver}
+        onPointerMove={handleReaderPointerMove}
+        onPointerLeave={(e) => {
+          if (isHoverCapablePointerType(e.pointerType)) {
+            dismissHoverSidebar();
+          }
+        }}
         onPointerDown={dismissHoverSidebar}
         onWheel={() => {
           lastManualWheelMsRef.current = Date.now();
@@ -4456,6 +4637,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         anchorRightPx={wordSidebarRightPx}
         isHoverPreview={isHoverWordPreview}
         onClose={() => {
+          wordSidebarModeRef.current = 'pinned';
+          hoverWordKeyRef.current = null;
+          hoverAnchorRef.current = null;
           setSelectedWordTarget(null);
           setWordSidebarMode('pinned');
         }}

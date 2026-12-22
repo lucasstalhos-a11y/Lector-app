@@ -4513,3 +4513,53 @@ test('Desktop Protocol Utils: handles MIME types, proxied API paths, server URL 
   );
 });
 
+test('Touchscreen Pinch-to-Zoom Helpers: distance, midpoint, proportional scaling, clamping, and degenerate inputs', async () => {
+  const {
+    computeTouchPinchDistance,
+    computeTouchPinchMidpoint,
+    computePinchZoomTarget,
+  } = await import('../src/services/sliderUtils.ts');
+
+  assert.equal(computeTouchPinchDistance(0, 0, 30, 40), 50);
+  assert.equal(computeTouchPinchDistance(Number.NaN, 0, 10, 10), 0);
+
+  assert.deepEqual(computeTouchPinchMidpoint(100, 200, 300, 400), {
+    x: 200,
+    y: 300,
+  });
+
+  // Spread zoom-in (2x distance doubles zoom) and pinch zoom-out (0.5x halves zoom)
+  assert.equal(computePinchZoomTarget(100, 100, 150), 150);
+  assert.equal(computePinchZoomTarget(100, 200, 100), 50);
+
+  // Min/max clamping (50%–250%)
+  assert.equal(computePinchZoomTarget(100, 100, 400), 250);
+  assert.equal(computePinchZoomTarget(100, 200, 20), 50);
+
+  // Degenerate / invalid distances fall back safely to clamped startZoom
+  assert.equal(computePinchZoomTarget(120, 5, 100), 120);
+  assert.equal(computePinchZoomTarget(120, 100, 0), 120);
+  assert.equal(computePinchZoomTarget(300, 100, -10), 250);
+  assert.equal(computePinchZoomTarget(10, 100, Number.NaN), 50);
+});
+
+test('Hover Pointer Helpers: allows mouse/pen/legacy pointers, rejects touch, and matches same word keys', async () => {
+  const {
+    isHoverCapablePointerType,
+    shouldKeepHoverForSameWord,
+  } = await import('../src/services/hoverWordPolicy.ts');
+
+  assert.equal(isHoverCapablePointerType('mouse'), true);
+  assert.equal(isHoverCapablePointerType('pen'), true);
+  assert.equal(isHoverCapablePointerType(''), true);
+  assert.equal(isHoverCapablePointerType(undefined), true);
+  assert.equal(isHoverCapablePointerType(null), true);
+  assert.equal(isHoverCapablePointerType('touch'), false);
+
+  assert.equal(shouldKeepHoverForSameWord('p1:3', 'p1:3'), true);
+  assert.equal(shouldKeepHoverForSameWord('p1:3', 'p1:4'), false);
+  assert.equal(shouldKeepHoverForSameWord('p1:3', null), false);
+  assert.equal(shouldKeepHoverForSameWord(null, 'p1:3'), false);
+  assert.equal(shouldKeepHoverForSameWord(null, null), false);
+});
+

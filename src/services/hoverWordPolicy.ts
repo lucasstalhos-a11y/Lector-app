@@ -68,3 +68,22 @@ export function shouldDismissSidebarOnPointerMove(
     deadzonePx
   );
 }
+
+/**
+ * Returns true for hover-capable pointers (mouse, stylus/pen, or legacy MouseEvent
+ * with an empty/undefined pointerType) and false for finger touch pointers.
+ */
+export function isHoverCapablePointerType(pointerType?: string | null): boolean {
+  if (!pointerType) return true;
+  return pointerType === 'mouse' || pointerType === 'pen';
+}
+
+/**
+ * Returns true when the currently hovered word key still matches the active word key.
+ */
+export function shouldKeepHoverForSameWord(
+  activeWordKey: string | null,
+  hoveredWordKey: string | null
+): boolean {
+  return Boolean(activeWordKey && hoveredWordKey && activeWordKey === hoveredWordKey);
+}
