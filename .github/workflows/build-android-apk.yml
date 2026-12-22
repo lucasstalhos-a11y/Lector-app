@@ -107,118 +107,6 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-  build-ios:
-    name: Build iOS IPA (Unsigned)
-    runs-on: macos-15
-    needs: verify
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: Build web bundle
-        env:
-          VITE_API_BASE_URL: ${{ vars.LECTOR_SERVER_URL }}
-        run: npm run build
-
-      - name: Sync Capacitor iOS project
-        run: npx cap sync ios
-
-      - name: Build unsigned Release archive
-        run: |
-          xcodebuild \
-            -project ios/App/App.xcodeproj \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath ios/build/Lector.xcarchive \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            MARKETING_VERSION="${{ env.LECTOR_SEMVER }}" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            archive
-
-      - name: Package unsigned IPA
-        run: |
-          mkdir -p ios/build/ipa/Payload release-assets
-          cp -R ios/build/Lector.xcarchive/Products/Applications/App.app ios/build/ipa/Payload/
-          (cd ios/build/ipa && zip -qry ../../../release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-ios-unsigned.ipa Payload)
-          ls -lh release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-ios-unsigned.ipa
-
-      - name: Upload iOS artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-ios
-          path: release-assets/*
-          if-no-files-found: error
-
-  build-desktop-mac:
-    name: Build Desktop (macOS)
-    runs-on: macos-15
-    needs: verify
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install root dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: Build web bundle for desktop
-        env:
-          VITE_API_BASE_URL: ""
-        run: npm run build
-
-      - name: Prepare desktop distribution
-        env:
-          LECTOR_SERVER_URL: ${{ vars.LECTOR_SERVER_URL }}
-        run: node desktop/scripts/prepare-dist.mjs
-
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm install --no-audit --no-fund
-
-      - name: Build macOS installers
-        working-directory: desktop
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npm run build:mac
-
-      - name: Stage and verify macOS artifacts
-        run: |
-          mkdir -p release-assets
-          cp release-desktop/*.dmg release-assets/
-          test -f "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-mac-arm64.dmg"
-          test -f "release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-mac-x64.dmg"
-          ls -lh release-assets/
-
-      - name: Upload macOS desktop artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-desktop-mac
-          path: release-assets/*
-          if-no-files-found: error
-
   build-desktop-win:
     name: Build Desktop (Windows)
     runs-on: windows-latest
@@ -337,8 +225,6 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - build-android
-      - build-ios
-      - build-desktop-mac
       - build-desktop-win
       - build-desktop-linux
 
@@ -357,8 +243,8 @@ jobs:
           ls -lh release-assets/
           ASSET_COUNT=$(find release-assets -maxdepth 1 -type f | wc -l)
           echo "Found $ASSET_COUNT release asset(s)"
-          if [ "$ASSET_COUNT" -lt 8 ]; then
-            echo "Expected at least 8 release assets, found $ASSET_COUNT" >&2
+          if [ "$ASSET_COUNT" -lt 5 ]; then
+            echo "Expected at least 5 release assets, found $ASSET_COUNT" >&2
             exit 1
           fi
 

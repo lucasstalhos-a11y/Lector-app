@@ -9,7 +9,5 @@
 
 ### Downloads by Platform
 - **Android (Tablets & Phones):** `Lector-v1.12-android.apk` — open on your device to update directly over v1.11 (PDFs, underlines, notes, folders & bookmarks are kept).
-- **Apple iPhone & iPad (iOS):** `Lector-v1.12-ios-unsigned.ipa` — unsigned `.ipa` ready to sideload via **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
-- **macOS:** `Lector-v1.12-mac-arm64.dmg` (Apple Silicon M1–M4) & `Lector-v1.12-mac-x64.dmg` (Intel). Note: because the desktop build is unsigned, right-click → **Open** on first launch (or allow it in **System Settings → Privacy & Security**).
 - **Windows:** `Lector-v1.12-win-setup.exe` (installer) & `Lector-v1.12-win-portable.exe` (portable, no install needed).
 - **Linux:** `Lector-v1.12-linux.AppImage` & `Lector-v1.12-linux.deb`.
