@@ -97,7 +97,34 @@ import {
   setReadingWakeLock,
   updateReaderMediaSession,
 } from '../services/androidNative';
+import {
+  computePopoverBounds,
+  computeScrubTargetPage,
+  shouldToggleImmersiveOnTap,
+} from '../services/mobileReaderUtils';
 import { useEnvironment } from '../hooks/useEnvironment';
+
+function readSafeAreaInsetsPx(): {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+} {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+  const style = window.getComputedStyle(document.documentElement);
+  const parseVar = (name: string) => {
+    const val = parseFloat(style.getPropertyValue(name) || '0');
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  };
+  return {
+    top: parseVar('--sat'),
+    right: parseVar('--sar'),
+    bottom: parseVar('--sab'),
+    left: parseVar('--sal'),
+  };
+}
 
 export interface PDFReaderPaneProps {
   documents?: StudyDocument[];
@@ -129,6 +156,8 @@ export interface PDFReaderPaneProps {
   onToggleUnderlineMode: () => void;
   isFocusDimmed?: boolean;
   onExitFocusDimmed?: () => void;
+  onToggleFocusDimmed?: () => void;
+  onOverlayOpenChange?: (hasOpenOverlay: boolean) => void;
   disableGlobalShortcuts?: boolean;
   onUpdateDocumentPage?: (
     docId: string,
@@ -278,7 +307,8 @@ interface PageArticleProps {
   onTextMouseUp: (
     pageNumber: number,
     paragraphId: string,
-    paragraphText: string
+    paragraphText: string,
+    trigger?: 'mouse' | 'touch' | 'selectionchange'
   ) => void;
   onWordClick: (
     e: React.MouseEvent,
@@ -891,7 +921,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                 }}
                 title={`Comment: ${underlineComment}`}
                 aria-label="View or edit underline comment"
-                className="inline-flex items-center justify-center align-super ml-0.5 mr-0.5 px-1 py-0.5 rounded bg-amber-300/70 dark:bg-yellow-400/30 text-amber-950 dark:text-yellow-200 hover:bg-amber-400/80 dark:hover:bg-yellow-400/50 transition-colors cursor-pointer select-none"
+                className="relative inline-flex items-center justify-center align-super ml-0.5 mr-0.5 px-1 py-0.5 rounded bg-amber-300/70 dark:bg-yellow-400/30 text-amber-950 dark:text-yellow-200 hover:bg-amber-400/80 dark:hover:bg-yellow-400/50 transition-colors cursor-pointer select-none after:content-[''] after:absolute after:-inset-2"
               >
                 <MessageSquareText className="w-2.5 h-2.5" />
               </button>
@@ -959,8 +989,15 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
         return (
           <div
             key={para.id}
+            data-para-id={para.id}
+            data-page-number={page.pageNumber}
             ref={(el) => registerParagraphRef(para.id, el)}
-            onMouseUp={() => onTextMouseUp(page.pageNumber, para.id, para.text)}
+            onMouseUp={() =>
+              onTextMouseUp(page.pageNumber, para.id, para.text, 'mouse')
+            }
+            onTouchEnd={() =>
+              onTextMouseUp(page.pageNumber, para.id, para.text, 'touch')
+            }
             style={{
               left: `${layout.xPct}%`,
               top: `${layout.yPct}%`,
@@ -1191,7 +1228,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
               }}
               title={`Comment: ${underlineComment}`}
               aria-label="View or edit underline comment"
-              className="pointer-events-auto absolute z-10 inline-flex items-center justify-center px-1 py-0.5 rounded bg-amber-300/85 dark:bg-yellow-400/45 text-amber-950 dark:text-yellow-100 hover:bg-amber-400 transition-colors cursor-pointer select-none shadow-xs"
+              className="pointer-events-auto absolute z-10 inline-flex items-center justify-center px-1 py-0.5 rounded bg-amber-300/85 dark:bg-yellow-400/45 text-amber-950 dark:text-yellow-100 hover:bg-amber-400 transition-colors cursor-pointer select-none shadow-xs after:content-[''] after:absolute after:-inset-2"
             >
               <MessageSquareText className="w-2.5 h-2.5" />
             </button>
@@ -1202,8 +1239,15 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       return (
         <div
           key={para.id}
+          data-para-id={para.id}
+          data-page-number={page.pageNumber}
           ref={(el) => registerParagraphRef(para.id, el)}
-          onMouseUp={() => onTextMouseUp(page.pageNumber, para.id, para.text)}
+          onMouseUp={() =>
+            onTextMouseUp(page.pageNumber, para.id, para.text, 'mouse')
+          }
+          onTouchEnd={() =>
+            onTextMouseUp(page.pageNumber, para.id, para.text, 'touch')
+          }
           style={{
             left: `${layout.xPct}%`,
             top: `${layout.yPct}%`,
@@ -1228,7 +1272,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
         : portraitBaseWidthPx;
       const fitBaseWidth =
         availableReaderWidthPx > 0
-          ? Math.min(envBaseWidth, Math.max(280, availableReaderWidthPx))
+          ? Math.min(envBaseWidth, Math.max(260, availableReaderWidthPx))
           : envBaseWidth;
       const scaledSheetWidth = Math.round(fitBaseWidth * zoomScale);
       const shouldAllowZoomOverflow =
@@ -1255,7 +1299,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
           {/* Compact strip outside the 1-to-1 PDF frame so internal page coordinates match 100% */}
           <div
             className={`flex items-center justify-between gap-2 px-1 font-sans text-neutral-500 dark:text-neutral-400 ${
-              isPhoneViewport ? 'text-[10px]' : 'text-[11px]'
+              isPhoneViewport ? 'text-[11px]' : 'text-[11px]'
             }`}
           >
             <span className="truncate font-medium">
@@ -1270,20 +1314,18 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                   disabled={isOcrScanning}
                   onClick={() => onScanPageOcr(page.pageNumber)}
                   title="Scan this page locally to pick up any missing or image-only text"
-                  className={`inline-flex items-center gap-1 font-medium border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
+                  className={`inline-flex items-center justify-center gap-1 font-medium border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
                     isPhoneViewport
-                      ? 'px-2 py-0.5 text-[10px]'
+                      ? 'min-h-[34px] px-2.5 py-1 text-[11px]'
                       : 'px-2 py-1 text-[11px]'
                   }`}
                 >
                   {isOcrScanning ? (
                     <Loader2
-                      className={`${isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'} animate-spin`}
+                      className={`${isPhoneViewport ? 'w-3.5 h-3.5' : 'w-3.5 h-3.5'} animate-spin`}
                     />
                   ) : (
-                    <ScanText
-                      className={isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'}
-                    />
+                    <ScanText className="w-3.5 h-3.5" />
                   )}
                   <span>
                     {isOcrScanning
@@ -1297,13 +1339,13 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
               <button
                 type="button"
                 onClick={() => onStartReadingPage(page.pageNumber)}
-                className={`inline-flex items-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
                   isPhoneViewport
-                    ? 'px-2 py-0.5 text-[10px]'
+                    ? 'min-h-[34px] px-2.5 py-1 text-[11px]'
                     : 'px-2.5 py-1 text-[11px]'
                 }`}
               >
-                <Volume2 className={isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+                <Volume2 className="w-3.5 h-3.5" />
                 <span>Read</span>
               </button>
             </div>
@@ -1344,9 +1386,14 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                 ) : (
                   <div
                     key={para.id}
+                    data-para-id={para.id}
+                    data-page-number={page.pageNumber}
                     ref={(el) => registerParagraphRef(para.id, el)}
                     onMouseUp={() =>
-                      onTextMouseUp(page.pageNumber, para.id, para.text)
+                      onTextMouseUp(page.pageNumber, para.id, para.text, 'mouse')
+                    }
+                    onTouchEnd={() =>
+                      onTextMouseUp(page.pageNumber, para.id, para.text, 'touch')
                     }
                     className={`${
                       isPhoneViewport ? 'p-3.5 text-[13.5px]' : 'p-6'
@@ -1404,7 +1451,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
           <div
             className={`flex items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-800 font-sans text-neutral-500 dark:text-neutral-400 ${
               isPhoneViewport
-                ? 'pb-2 mb-3 text-[10px]'
+                ? 'pb-2 mb-3 text-[11px]'
                 : 'pb-3 mb-6 text-[11px]'
             }`}
           >
@@ -1415,13 +1462,13 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             <button
               type="button"
               onClick={() => onStartReadingPage(page.pageNumber)}
-              className={`inline-flex items-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
+              className={`inline-flex items-center justify-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
                 isPhoneViewport
-                  ? 'px-2 py-0.5 text-[10px]'
+                  ? 'min-h-[34px] px-2.5 py-1 text-[11px]'
                   : 'px-2.5 py-1 text-[11px]'
               }`}
             >
-              <Volume2 className={isPhoneViewport ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+              <Volume2 className="w-3.5 h-3.5" />
               <span>Read</span>
             </button>
           </div>
@@ -1450,9 +1497,14 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
               .map((para) => (
                 <div
                   key={para.id}
+                  data-para-id={para.id}
+                  data-page-number={page.pageNumber}
                   ref={(el) => registerParagraphRef(para.id, el)}
                   onMouseUp={() =>
-                    onTextMouseUp(page.pageNumber, para.id, para.text)
+                    onTextMouseUp(page.pageNumber, para.id, para.text, 'mouse')
+                  }
+                  onTouchEnd={() =>
+                    onTextMouseUp(page.pageNumber, para.id, para.text, 'touch')
                   }
                   className={`${
                     isPhoneViewport
@@ -1568,6 +1620,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   underlineMode,
   isFocusDimmed = false,
   onExitFocusDimmed,
+  onToggleFocusDimmed,
+  onOverlayOpenChange,
   disableGlobalShortcuts = false,
   onUpdateDocumentPage,
   onShowToast,
@@ -1585,6 +1639,19 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   const lastSelectionMouseUpMsRef = useRef<number>(0);
   const lastPinchEndMsRef = useRef<number>(0);
   const dismissHoverSidebarRef = useRef<() => void>(() => {});
+  const touchSelectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tapStartRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    interactive: boolean;
+  } | null>(null);
+  const popoverScrollOriginRef = useRef<number | null>(null);
+  const [scrubState, setScrubState] = useState<{
+    pageNumber: number;
+    pct: number;
+  } | null>(null);
+  const scrubPointerIdRef = useRef<number | null>(null);
 
   const [isAudioSettingsOpen, setIsAudioSettingsOpen] =
     useState<boolean>(false);
@@ -1623,6 +1690,20 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   const underlinePopoverStateRef = useRef<UnderlinePopoverState | null>(null);
   underlinePopoverStateRef.current = underlinePopover;
   const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const hasPinnedWord =
+      selectedWordTarget !== null && wordSidebarMode === 'pinned';
+    onOverlayOpenChange?.(
+      Boolean(isAudioSettingsOpen || underlinePopover !== null || hasPinnedWord)
+    );
+  }, [
+    isAudioSettingsOpen,
+    underlinePopover,
+    selectedWordTarget,
+    wordSidebarMode,
+    onOverlayOpenChange,
+  ]);
 
   useEffect(() => {
     if (!onRegisterBackHandler) return;
@@ -1795,13 +1876,14 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     lastReportedPageRef.current = currentPageNumber;
   }, [currentPageNumber]);
 
-  // Measure live scroll container width so pages & exact PDF canvases refit smoothly on rotation, resize, or chat docking
+  // Measure live scroll container width so pages & exact PDF canvases refit smoothly on rotation, resize, or notch safe-areas
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
     const updateWidth = () => {
-      const pad = env.layout.readerHorizontalPaddingPx * 2;
+      const safe = readSafeAreaInsetsPx();
+      const pad = env.layout.readerHorizontalPaddingPx * 2 + safe.left + safe.right;
       const next = Math.max(260, Math.floor(el.clientWidth - pad));
       setMeasuredReaderWidth((prev) => (Math.abs(prev - next) >= 4 ? next : prev));
     };
@@ -1818,7 +1900,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [env.layout.readerHorizontalPaddingPx]);
+  }, [env.layout.readerHorizontalPaddingPx, env.orientation]);
 
   useEffect(() => {
     if ((!isPhoneAudioBar || isFocusDimmed) && isAudioSettingsOpen) {
@@ -2015,14 +2097,19 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const containerRect = container.getBoundingClientRect();
       const elRect = el.getBoundingClientRect();
       const isPhoneBar = isPhoneAudioBarRef.current;
-      const topSafeInset = isFocusDimmedRef.current
-        ? 20
-        : headerHeightRef.current + (isPhoneBar ? 14 : 24);
-      const bottomSafeInset = isFocusDimmedRef.current
-        ? isPhoneBar
-          ? 64
-          : 84
-        : footerHeightRef.current + (isPhoneBar ? 20 : 32);
+      const safe = readSafeAreaInsetsPx();
+      const topSafeInset =
+        safe.top +
+        (isFocusDimmedRef.current
+          ? 20
+          : headerHeightRef.current + (isPhoneBar ? 14 : 24));
+      const bottomSafeInset =
+        safe.bottom +
+        (isFocusDimmedRef.current
+          ? isPhoneBar
+            ? 64
+            : 84
+          : footerHeightRef.current + (isPhoneBar ? 20 : 32));
       const usableHeight = Math.max(
         120,
         containerRect.height - topSafeInset - bottomSafeInset
@@ -2080,14 +2167,19 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         const containerRect = container.getBoundingClientRect();
         const paraRect = paraEl.getBoundingClientRect();
         const isPhoneBar = isPhoneAudioBarRef.current;
-        const topSafeInset = isFocusDimmedRef.current
-          ? 20
-          : headerHeightRef.current + (isPhoneBar ? 14 : 24);
-        const bottomSafeInset = isFocusDimmedRef.current
-          ? isPhoneBar
-            ? 64
-            : 84
-          : footerHeightRef.current + (isPhoneBar ? 20 : 32);
+        const safe = readSafeAreaInsetsPx();
+        const topSafeInset =
+          safe.top +
+          (isFocusDimmedRef.current
+            ? 20
+            : headerHeightRef.current + (isPhoneBar ? 14 : 24));
+        const bottomSafeInset =
+          safe.bottom +
+          (isFocusDimmedRef.current
+            ? isPhoneBar
+              ? 64
+              : 84
+            : footerHeightRef.current + (isPhoneBar ? 20 : 32));
         const usableHeight = Math.max(
           120,
           containerRect.height - topSafeInset - bottomSafeInset
@@ -2929,6 +3021,23 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const container = scrollContainerRef.current;
       if (!container) return;
 
+      if (
+        underlinePopoverStateRef.current &&
+        !(
+          underlinePopoverStateRef.current.kind === 'highlight' &&
+          underlinePopoverStateRef.current.isEditingComment
+        )
+      ) {
+        if (popoverScrollOriginRef.current === null) {
+          popoverScrollOriginRef.current = container.scrollTop;
+        } else if (Math.abs(container.scrollTop - popoverScrollOriginRef.current) >= 16) {
+          popoverScrollOriginRef.current = null;
+          setUnderlinePopover(null);
+        }
+      } else {
+        popoverScrollOriginRef.current = null;
+      }
+
       if (!ttsEngine.getState().isPlaying) {
         const nextScrollPct = computeWholeDocScrollPercent();
         if (Math.abs(lastProgressPercentRef.current - nextScrollPct) >= 0.05) {
@@ -3316,11 +3425,15 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     [allDocumentParagraphs, startReadingFromGlobalIndex]
   );
 
-  // Dismiss underline popover cleanly on Escape or clicking outside
+  // Dismiss underline popover cleanly on Escape or tapping/clicking outside
   useEffect(() => {
-    if (!underlinePopover) return;
+    if (!underlinePopover) {
+      popoverScrollOriginRef.current = null;
+      return;
+    }
+    popoverScrollOriginRef.current = scrollContainerRef.current?.scrollTop ?? null;
 
-    const handlePointerDown = (e: MouseEvent) => {
+    const handlePointerDown = (e: PointerEvent) => {
       if (
         underlinePopoverRef.current &&
         e.target instanceof Node &&
@@ -3346,10 +3459,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
     };
 
-    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKey, true);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKey, true);
     };
   }, [underlinePopover, onDeleteHighlight]);
@@ -4258,8 +4371,13 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
    * - Dragging over already-underlined text removes it cleanly (equal ease creating & deleting).
    * - Dragging while Underline mode is OFF offers a quick floating Underline / Comment bar.
    */
-  const handleTextMouseUp = useCallback(
-    async (pageNumber: number, paragraphId: string, paragraphText: string) => {
+  const processTextSelection = useCallback(
+    async (
+      pageNumber: number,
+      paragraphId: string,
+      paragraphText: string,
+      fromTouchOrSelectionChange: boolean
+    ) => {
       const selection = window.getSelection();
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
         return;
@@ -4305,7 +4423,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         existingRanges
       );
 
-      if (underlineModeRef.current) {
+      if (underlineModeRef.current && !fromTouchOrSelectionChange) {
         try {
           selection.removeAllRanges();
         } catch {}
@@ -4368,8 +4486,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         return;
       }
 
-      // Underline mode is OFF: offer quick Selection Bar to Underline or Comment
-      if (decision.action === 'remove') {
+      // On touch selection (or when underline mode is OFF), offer floating Underline / Comment bar
+      // without destroying native selection handles mid-drag.
+      if (!underlineModeRef.current && decision.action === 'remove' && !fromTouchOrSelectionChange) {
         const target = paraHighlights.find((h) => h.id === decision.removeIds[0]);
         if (target) {
           try {
@@ -4405,6 +4524,93 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       onDeleteHighlight,
     ]
   );
+
+  const handleTextMouseUp = useCallback(
+    (
+      pageNumber: number,
+      paragraphId: string,
+      paragraphText: string,
+      trigger: 'mouse' | 'touch' | 'selectionchange' = 'mouse'
+    ) => {
+      if (trigger === 'mouse') {
+        if (touchSelectionTimerRef.current !== null) {
+          clearTimeout(touchSelectionTimerRef.current);
+          touchSelectionTimerRef.current = null;
+        }
+        void processTextSelection(pageNumber, paragraphId, paragraphText, false);
+        return;
+      }
+
+      if (touchSelectionTimerRef.current !== null) {
+        clearTimeout(touchSelectionTimerRef.current);
+      }
+      touchSelectionTimerRef.current = setTimeout(() => {
+        touchSelectionTimerRef.current = null;
+        void processTextSelection(pageNumber, paragraphId, paragraphText, true);
+      }, trigger === 'touch' ? 50 : 200);
+    },
+    [processTextSelection]
+  );
+
+  // Live-track native mobile selection handles via debounced document selectionchange
+  useEffect(() => {
+    if (!env.layout.isTouchFriendly) return;
+
+    const handleSelectionChange = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        if (underlinePopoverStateRef.current?.kind === 'selection') {
+          if (touchSelectionTimerRef.current !== null) {
+            clearTimeout(touchSelectionTimerRef.current);
+          }
+          touchSelectionTimerRef.current = setTimeout(() => {
+            touchSelectionTimerRef.current = null;
+            const latestSel = window.getSelection();
+            if (
+              (!latestSel || latestSel.isCollapsed) &&
+              underlinePopoverStateRef.current?.kind === 'selection'
+            ) {
+              setUnderlinePopover(null);
+            }
+          }, 160);
+        }
+        return;
+      }
+
+      const range = selection.getRangeAt(0);
+      if (
+        underlinePopoverRef.current &&
+        underlinePopoverRef.current.contains(range.startContainer)
+      ) {
+        return;
+      }
+
+      const startEl =
+        range.startContainer instanceof Element
+          ? range.startContainer
+          : range.startContainer.parentElement;
+      const paraEl = startEl?.closest<HTMLElement>('[data-para-id]');
+      if (!paraEl || !scrollContainerRef.current?.contains(paraEl)) {
+        return;
+      }
+
+      const paraId = paraEl.dataset.paraId;
+      if (!paraId) return;
+      const meta = paragraphTokenLookupRef.current.get(paraId);
+      if (!meta) return;
+
+      handleTextMouseUp(meta.pageNumber, paraId, meta.text, 'selectionchange');
+    };
+
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      if (touchSelectionTimerRef.current !== null) {
+        clearTimeout(touchSelectionTimerRef.current);
+        touchSelectionTimerRef.current = null;
+      }
+    };
+  }, [env.layout.isTouchFriendly, handleTextMouseUp]);
 
   const handleSavePopoverComment = async (closeAfter: boolean = true) => {
     if (!underlinePopover || underlinePopover.kind !== 'highlight') return;
@@ -4483,16 +4689,17 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             : 'bg-white text-black'
       }`}
     >
-      {/* Zero-React-render live zoom badge shown briefly during Ctrl + Scroll zooming */}
+      {/* Zero-React-render live zoom badge shown briefly during Ctrl + Scroll / Pinch zooming */}
       <div
         ref={zoomHudRef}
         aria-hidden="true"
         style={{
+          bottom: `calc(var(--sab) + ${env.layout.footerHeightPx + 24}px)`,
           opacity: 0,
           transform: 'translate(-50%, 0) scale(0.95)',
           transition: 'opacity 160ms ease, transform 160ms ease',
         }}
-        className="pointer-events-none fixed left-1/2 bottom-24 z-50 px-3 py-1.5 rounded-xl bg-neutral-900/90 dark:bg-neutral-100/95 text-white dark:text-black text-xs font-mono-num font-bold shadow-lg border border-white/15 dark:border-black/10 backdrop-blur-md"
+        className="pointer-events-none fixed left-1/2 z-50 px-3 py-1.5 rounded-xl bg-neutral-900/90 dark:bg-neutral-100/95 text-white dark:text-black text-xs font-mono-num font-bold shadow-lg border border-white/15 dark:border-black/10 backdrop-blur-md"
       >
         {zoom}%
       </div>
@@ -4514,10 +4721,63 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           cancelFollowCamera();
           dismissHoverSidebar();
         }}
+        onTouchStart={(e) => {
+          if (!onToggleFocusDimmed || e.touches.length !== 1) {
+            tapStartRef.current = null;
+            return;
+          }
+          const touch = e.touches[0];
+          const targetEl = e.target instanceof Element ? e.target : null;
+          const interactive = Boolean(
+            targetEl?.closest(
+              '[data-tts-word="true"], button, a, input, select, textarea, [role="button"], [role="dialog"], [data-underline-badge="true"]'
+            )
+          );
+          tapStartRef.current = {
+            x: touch.clientX,
+            y: touch.clientY,
+            time: Date.now(),
+            interactive,
+          };
+        }}
         onTouchMove={() => {
           lastManualWheelMsRef.current = Date.now();
           cancelFollowCamera();
           dismissHoverSidebar();
+        }}
+        onTouchEnd={(e) => {
+          const start = tapStartRef.current;
+          tapStartRef.current = null;
+          if (!start || !onToggleFocusDimmed || e.changedTouches.length !== 1) {
+            return;
+          }
+          const touch = e.changedTouches[0];
+          const selText = window.getSelection()?.toString().trim() ?? '';
+          const hasOpenReaderOverlay = Boolean(
+            underlinePopoverStateRef.current ||
+              isAudioSettingsOpenRef.current ||
+              (selectedWordTargetRef.current && wordSidebarModeRef.current === 'pinned')
+          );
+          const nowMs = Date.now();
+          if (
+            shouldToggleImmersiveOnTap({
+              touchCount: 1,
+              deltaX: touch.clientX - start.x,
+              deltaY: touch.clientY - start.y,
+              elapsedMs: nowMs - start.time,
+              nowMs,
+              lastPinchEndMs: lastPinchEndMsRef.current,
+              lastSelectionMs: lastSelectionMouseUpMsRef.current,
+              hasActiveSelection: selText.length > 0,
+              isInteractiveTarget: start.interactive,
+              hasOpenReaderOverlay,
+            })
+          ) {
+            onToggleFocusDimmed();
+          }
+        }}
+        onTouchCancel={() => {
+          tapStartRef.current = null;
         }}
         style={{
           paddingTop: `calc(var(--sat) + ${env.layout.readerTopPaddingPx}px)`,
@@ -4655,56 +4915,52 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       {underlinePopover && (() => {
         const vw = typeof window !== 'undefined' ? window.innerWidth : env.width;
         const vh = typeof window !== 'undefined' ? window.innerHeight : env.height;
+        const vvHeight =
+          typeof window !== 'undefined' && window.visualViewport
+            ? window.visualViewport.height
+            : undefined;
+        const safe = readSafeAreaInsetsPx();
+        const isTouch = env.layout.isTouchFriendly;
         const popWidth = Math.min(
-          vw - 24,
+          vw - safe.left - safe.right - 24,
           underlinePopover.kind === 'highlight' &&
             (underlinePopover.isEditingComment || underlinePopover.note.trim())
-            ? 300
-            : 256
+            ? isTouch
+              ? 320
+              : 300
+            : isTouch
+              ? 288
+              : 256
         );
         const estimatedPopHeight =
           underlinePopover.kind === 'selection'
-            ? 52
+            ? isTouch
+              ? 64
+              : 52
             : underlinePopover.isEditingComment
-              ? 176
+              ? isTouch
+                ? 200
+                : 176
               : underlinePopover.note.trim()
-                ? 140
-                : 92;
-        const anchorCenterX =
-          (underlinePopover.anchorRect.left +
-            underlinePopover.anchorRect.right) /
-          2;
-        const left = Math.max(
-          12,
-          Math.min(vw - popWidth - 12, anchorCenterX - popWidth / 2)
-        );
-        const topSafeMin = isFocusDimmed ? 12 : env.layout.headerHeightPx + 18;
-        const bottomSafeMax = Math.max(
-          topSafeMin + 80,
-          vh - (env.layout.footerHeightPx + 24)
-        );
-        const canFitAbove =
-          underlinePopover.anchorRect.top - 8 - estimatedPopHeight >= topSafeMin;
-        const canFitBelow =
-          underlinePopover.anchorRect.bottom + 8 + estimatedPopHeight <=
-          bottomSafeMax;
+                ? 156
+                : 104;
 
-        let top: number;
-        let useAboveTransform = false;
-        if (canFitAbove) {
-          top = Math.min(bottomSafeMax, underlinePopover.anchorRect.top - 8);
-          useAboveTransform = true;
-        } else if (canFitBelow) {
-          top = Math.max(topSafeMin, underlinePopover.anchorRect.bottom + 8);
-        } else {
-          top = Math.max(
-            topSafeMin,
-            Math.min(
-              bottomSafeMax - estimatedPopHeight,
-              underlinePopover.anchorRect.bottom + 8
-            )
-          );
-        }
+        const bounds = computePopoverBounds({
+          anchorRect: underlinePopover.anchorRect,
+          viewportWidth: vw,
+          viewportHeight: vh,
+          visualViewportHeight: vvHeight,
+          popWidth,
+          estimatedPopHeight,
+          safeTopPx: safe.top,
+          safeBottomPx: safe.bottom,
+          safeLeftPx: safe.left,
+          safeRightPx: safe.right,
+          headerClearancePx: env.layout.headerHeightPx + 18,
+          footerClearancePx: env.layout.footerHeightPx + 24,
+          isFocusDimmed,
+        });
+        const popBtnCls = isTouch ? 'min-h-[40px]' : 'py-1.5';
 
         return (
           <div
@@ -4712,13 +4968,13 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             role="dialog"
             aria-label="Underline actions and comment"
             style={{
-              left: `${left}px`,
-              top: `${top}px`,
+              left: `${bounds.left}px`,
+              top: `${bounds.top}px`,
               width: `${popWidth}px`,
-              maxHeight: `${Math.max(110, bottomSafeMax - topSafeMin)}px`,
-              transform: useAboveTransform ? 'translateY(-100%)' : 'translateY(0)',
+              maxHeight: `${bounds.maxHeight}px`,
+              transform: bounds.useAboveTransform ? 'translateY(-100%)' : 'translateY(0)',
             }}
-            className={`fixed z-50 overflow-y-auto rounded-xl border shadow-2xl p-2.5 text-xs ${
+            className={`fixed z-50 overflow-y-auto overscroll-contain rounded-xl border shadow-2xl p-2.5 text-xs ${
               readerTheme === 'sepia'
                 ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
                 : 'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
@@ -4755,7 +5011,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                       setUnderlinePopover(null);
                     }
                   }}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-300/60 dark:bg-yellow-400/25 hover:bg-amber-300/85 dark:hover:bg-yellow-400/40 text-amber-950 dark:text-yellow-100 font-semibold transition-colors cursor-pointer"
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 ${popBtnCls} rounded-lg bg-amber-300/60 dark:bg-yellow-400/25 hover:bg-amber-300/85 dark:hover:bg-yellow-400/40 text-amber-950 dark:text-yellow-100 font-semibold transition-colors cursor-pointer`}
                 >
                   <UnderlineIcon className="w-3.5 h-3.5" />
                   <span>Underline</span>
@@ -4787,7 +5043,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                       });
                     }
                   }}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100 font-medium transition-colors cursor-pointer"
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 ${popBtnCls} rounded-lg bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100 font-medium transition-colors cursor-pointer`}
                 >
                   <MessageSquarePlus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                   <span>Comment</span>
@@ -4796,7 +5052,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   type="button"
                   aria-label="Close"
                   onClick={() => setUnderlinePopover(null)}
-                  className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  className={`${
+                    isTouch
+                      ? 'min-w-[40px] min-h-[40px] inline-flex items-center justify-center'
+                      : 'p-1.5'
+                  } rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer`}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -4804,14 +5064,18 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             ) : (
               <div className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
-                  <p className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300 line-clamp-1 italic border-b-2 border-amber-400/80 dark:border-yellow-400/70 pb-0.5">
+                  <p className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300 line-clamp-1 italic border-b-2 border-amber-400/80 dark:border-yellow-400/70 pb-0.5 pt-1">
                     “{underlinePopover.selectedText}”
                   </p>
                   <button
                     type="button"
                     aria-label="Close"
                     onClick={() => setUnderlinePopover(null)}
-                    className="p-0.5 rounded text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer shrink-0"
+                    className={`${
+                      isTouch
+                        ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center'
+                        : 'p-0.5'
+                    } rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer shrink-0`}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -4837,7 +5101,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                         }
                       }}
                       placeholder="Write a comment for this underline…"
-                      className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 px-2.5 py-1.5 text-xs text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-none"
+                      className={`w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 px-2.5 py-2 ${
+                        isTouch ? 'text-base sm:text-xs' : 'text-xs'
+                      } text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-none`}
                     />
                     <div className="flex items-center justify-between gap-1.5">
                       <button
@@ -4846,9 +5112,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                           onDeleteHighlight(underlinePopover.highlightId);
                           setUnderlinePopover(null);
                         }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                        className={`inline-flex items-center gap-1 px-2.5 ${
+                          isTouch ? 'min-h-[38px] text-xs' : 'py-1 text-[11px]'
+                        } rounded-lg font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer`}
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <Trash2 className="w-3.5 h-3.5" />
                         <span>Remove</span>
                       </button>
                       <div className="flex items-center gap-1.5">
@@ -4861,16 +5129,20 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                                 : prev
                             )
                           }
-                          className="px-2 py-1 rounded-lg text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                          className={`px-2.5 ${
+                            isTouch ? 'min-h-[38px] text-xs' : 'py-1 text-[11px]'
+                          } rounded-lg font-medium text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer`}
                         >
                           Cancel
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleSavePopoverComment(true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black dark:bg-sky-600 hover:bg-neutral-800 dark:hover:bg-sky-500 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                          className={`inline-flex items-center gap-1 px-3 ${
+                            isTouch ? 'min-h-[38px] text-xs' : 'py-1 text-[11px]'
+                          } rounded-lg bg-black dark:bg-sky-600 hover:bg-neutral-800 dark:hover:bg-sky-500 text-white font-semibold transition-colors cursor-pointer`}
                         >
-                          <Check className="w-3 h-3" />
+                          <Check className="w-3.5 h-3.5" />
                           <span>Save</span>
                         </button>
                       </div>
@@ -4894,11 +5166,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                               : prev
                           )
                         }
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100 font-medium transition-colors cursor-pointer"
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 ${popBtnCls} rounded-lg bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100 font-medium transition-colors cursor-pointer`}
                       >
                         {underlinePopover.note.trim() ? (
                           <>
-                            <Pencil className="w-3 h-3 text-amber-600 dark:text-yellow-400" />
+                            <Pencil className="w-3.5 h-3.5 text-amber-600 dark:text-yellow-400" />
                             <span>Edit comment</span>
                           </>
                         ) : (
@@ -4928,7 +5200,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                               setUnderlinePopover(null);
                             }}
                             title={`Define "${cleanWordToken(underlinePopover.wordToken)}"`}
-                            className="p-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+                            className={`${
+                              isTouch
+                                ? 'min-w-[40px] min-h-[40px] inline-flex items-center justify-center'
+                                : 'p-1.5'
+                            } rounded-lg bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer`}
                           >
                             <BookOpen className="w-3.5 h-3.5" />
                           </button>
@@ -4941,7 +5217,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                           setUnderlinePopover(null);
                         }}
                         title="Remove underline (Delete)"
-                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 font-semibold transition-colors cursor-pointer"
+                        className={`inline-flex items-center justify-center gap-1 px-2.5 ${popBtnCls} rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 font-semibold transition-colors cursor-pointer`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Remove</span>
@@ -4962,7 +5238,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           aria-modal="true"
           aria-label="Audio speed and voice settings"
           style={{
-            paddingBottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isCompactLandscape ? 14 : 24)}px)`,
+            paddingBottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isCompactLandscape ? 14 : 20)}px)`,
             paddingLeft: 'calc(var(--sal) + 0.75rem)',
             paddingRight: 'calc(var(--sar) + 0.75rem)',
             paddingTop: 'calc(var(--sat) + 0.75rem)',
@@ -4974,9 +5250,13 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             onClick={() => setIsAudioSettingsOpen(false)}
           />
           <div
-            className={`relative z-10 w-full ${
+            style={{
+              maxHeight:
+                'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 5rem)',
+            }}
+            className={`relative z-10 w-full overflow-y-auto overscroll-contain ${
               isCompactLandscape ? 'max-w-[520px]' : 'max-w-[380px]'
-            } liquid-glass-bar rounded-2xl p-3.5 text-xs text-black dark:text-white space-y-3 animate-in fade-in zoom-in-95 duration-150`}
+            } liquid-glass-bar rounded-2xl p-3.5 text-xs text-black dark:text-white space-y-3 lector-sheet-enter`}
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-900/10 dark:border-white/12">
               <div className="flex items-center gap-2 min-w-0">
@@ -4995,7 +5275,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                 type="button"
                 aria-label="Close audio settings"
                 onClick={() => setIsAudioSettingsOpen(false)}
-                className="p-2 rounded-xl text-neutral-500 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 cursor-pointer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-neutral-500 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -5010,7 +5290,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                 <button
                   type="button"
                   onClick={() => handleChangeSpeed(1.0)}
-                  className="text-xs font-mono-num font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                  className="text-xs font-mono-num font-semibold text-sky-700 dark:text-sky-300 py-1 px-1.5 rounded cursor-pointer"
                 >
                   {formattedRateLabel}x (Reset)
                 </button>
@@ -5024,9 +5304,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   onClick={() =>
                     handleChangeSpeed(stepSpeedRate(speechState.rate, -1))
                   }
-                  className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                  className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                 >
-                  <Minus className="w-3.5 h-3.5" />
+                  <Minus className="w-4 h-4" />
                 </button>
                 <div className="relative flex items-center flex-1">
                   <div
@@ -5085,9 +5365,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   onClick={() =>
                     handleChangeSpeed(stepSpeedRate(speechState.rate, 1))
                   }
-                  className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                  className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -5181,561 +5461,673 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         </div>
       )}
 
-      {/* Floating Bottom Audio Menu (Liquid Glass) — dedicated ultra-compact dock on phones, full bar on tablet & desktop */}
-      <div
-        style={{
-          bottom: isCompactLandscape
-            ? 'calc(var(--sab) + 0.25rem)'
-            : isPhoneAudioBar
-              ? 'calc(var(--sab) + 0.45rem)'
-              : 'calc(var(--sab) + 0.85rem)',
-          left: 'calc(var(--sal) + 0.5rem)',
-          right: 'calc(var(--sar) + 0.5rem)',
-        }}
-        className="pointer-events-none fixed z-40 flex justify-center [transform:translateZ(0)]"
-      >
-        <div
-          role="region"
-          aria-label="Audio playback controls"
-          className={`pointer-events-auto liquid-glass-bar relative ${
-            isPhoneAudioBar ? 'rounded-2xl' : 'rounded-2xl'
-          } text-xs sm:text-sm overflow-hidden text-black dark:text-white max-w-full transition-all ${
-            isFocusDimmed
-              ? 'duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-lg'
-              : 'duration-150 ease-out'
-          }`}
-        >
-          {isPhoneAudioBar ? (
-            /* Dedicated Phone Dock: fits 100% cleanly on 320px+ screens */
-            <div
-              className={`flex items-center justify-center gap-1 transition-[padding] ${
-                isFocusDimmed
-                  ? 'px-2 py-1 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
-                  : isCompactLandscape
-                    ? 'px-2 pt-1 pb-1.5 min-h-[38px] duration-150 ease-out'
-                    : 'px-2 pt-1.5 pb-2.5 min-h-[44px] duration-150 ease-out'
-              }`}
-            >
-              {/* Previous paragraph */}
-              <button
-                type="button"
-                aria-label="Previous paragraph"
-                onClick={() => handleStepParagraph(-1)}
-                title="Previous paragraph"
-                className={`${
-                  isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
-                } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
+      {/* Floating Bottom Audio Menu (Liquid Glass) — dedicated compact dock on phones, full bar on tablet & desktop */}
+      {(() => {
+        const hideDockForKeyboard =
+          env.isKeyboardOpen && (isPhoneAudioBar || env.isPhone || env.isTablet);
+        const scrubberWidthPct = scrubState
+          ? scrubState.pct
+          : lastProgressPercentRef.current;
+
+        const updateScrubFromClientX = (clientX: number) => {
+          const track = progressBarTrackRef.current;
+          if (!track) return null;
+          const rect = track.getBoundingClientRect();
+          if (rect.width <= 4) return null;
+          const frac = Math.min(
+            1,
+            Math.max(0, (clientX - rect.left) / rect.width)
+          );
+          const pageCount = Math.max(1, currentDocument.pages.length);
+          const targetPage = computeScrubTargetPage(frac, pageCount);
+          const next = { pageNumber: targetPage, pct: frac * 100 };
+          setScrubState(next);
+          return next;
+        };
+
+        return (
+          <div
+            aria-hidden={hideDockForKeyboard}
+            style={{
+              bottom: isCompactLandscape
+                ? 'calc(var(--sab) + 0.25rem)'
+                : isPhoneAudioBar
+                  ? 'calc(var(--sab) + 0.45rem)'
+                  : 'calc(var(--sab) + 0.85rem)',
+              left: 'calc(var(--sal) + 0.5rem)',
+              right: 'calc(var(--sar) + 0.5rem)',
+            }}
+            className={`pointer-events-none fixed z-40 flex flex-col items-center [transform:translateZ(0)] transition-all duration-150 ${
+              hideDockForKeyboard
+                ? 'opacity-0 translate-y-4 pointer-events-none'
+                : 'opacity-100 translate-y-0'
+            }`}
+          >
+            {/* Floating live page pill while dragging the bottom progress scrubber */}
+            {scrubState && !isFocusDimmed && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-2 px-3 py-1 rounded-full bg-neutral-900/90 dark:bg-sky-600/95 text-white text-xs font-mono-num font-semibold shadow-lg border border-white/15 backdrop-blur-md"
               >
-                <SkipBack className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Compact Play / Pause */}
-              <button
-                type="button"
-                onClick={handleTogglePlayPause}
-                className={`inline-flex items-center justify-center gap-1.5 ${
-                  isCompactLandscape
-                    ? 'h-7 px-2.5 text-[11px] min-w-[72px]'
-                    : 'h-8 px-3 text-xs min-w-[78px]'
-                } max-w-[108px] rounded-xl bg-slate-900/90 dark:bg-sky-500/85 hover:bg-slate-900 dark:hover:bg-sky-500 text-white font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
-              >
-                {speechState.isPlaying && !speechState.isPaused ? (
-                  speechState.isSynthesizing ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                      <span>Loading</span>
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="w-3.5 h-3.5 fill-current shrink-0" />
-                      <span>Pause</span>
-                    </>
-                  )
-                ) : (
-                  <>
-                    <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                    <span className="truncate">
-                      {speechState.isPaused
-                        ? 'Resume'
-                        : cuedWordTarget
-                          ? cuedWordTarget.wordText
-                          : 'Read'}
-                    </span>
-                  </>
-                )}
-              </button>
-
-              {/* Next paragraph */}
-              <button
-                type="button"
-                aria-label="Next paragraph"
-                onClick={() => handleStepParagraph(1)}
-                title="Next paragraph"
-                className={`${
-                  isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
-                } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
-              >
-                <SkipForward className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Stop — slides in only while audio is active so idle phone dock stays compact */}
-              {speechState.isPlaying && !isFocusDimmed && (
-                <button
-                  type="button"
-                  aria-label="Stop reading"
-                  onClick={() => ttsEngine.stop()}
-                  title="Stop reading"
-                  className={`${
-                    isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
-                  } inline-flex items-center justify-center rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0`}
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                </button>
-              )}
-
-              {/* Exit Immersive Mode button */}
-              {onExitFocusDimmed && isFocusDimmed && (
-                <>
-                  <div className="h-3.5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0 mx-0.5" />
-                  <button
-                    type="button"
-                    onClick={onExitFocusDimmed}
-                    aria-label="Exit focus mode"
-                    title="Exit focus mode"
-                    className={`${
-                      isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
-                    } inline-flex items-center justify-center rounded-xl text-neutral-600 dark:text-neutral-300 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
-                  >
-                    <Minimize2 className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
-
-              {/* Voice/Speed pill */}
-              {!isFocusDimmed && (
-                <>
-                  <div className="h-3.5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0 mx-0.5" />
-                  <button
-                    type="button"
-                    aria-expanded={isAudioSettingsOpen}
-                    aria-haspopup="dialog"
-                    aria-label="Voice speed, language and citation skip settings"
-                    onClick={() => setIsAudioSettingsOpen((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 px-2 ${
-                      isCompactLandscape ? 'h-7 text-[11px]' : 'h-8 text-[11px]'
-                    } rounded-xl border font-mono-num font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isAudioSettingsOpen
-                        ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
-                        : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100'
-                    }`}
-                  >
-                    <span>
-                      {formattedRateLabel}x·{speechState.lang.slice(0, 2).toUpperCase()}
-                    </span>
-                  </button>
-                </>
-              )}
-            </div>
-          ) : (
-            <div
-              className={`flex items-center overflow-x-auto no-scrollbar lg:overflow-visible transition-[padding] ${
-                isFocusDimmed
-                  ? 'px-3 py-2.5 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
-                  : isTabletPortrait
-                    ? 'px-3.5 pt-2 pb-3 min-h-[58px] duration-150 ease-out'
-                    : 'px-4 sm:px-5 pt-2.5 pb-3.5 min-h-[60px] duration-150 ease-out'
-              }`}
-            >
-              {/* Primary playback controls — always visible in active reading focus mode */}
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                {/* Previous paragraph */}
-                <button
-                  type="button"
-                  aria-label="Previous paragraph"
-                  onClick={() => handleStepParagraph(-1)}
-                  title="Previous paragraph"
-                  className={`${
-                    env.layout.isTouchFriendly
-                      ? 'p-2 min-w-[40px] min-h-[40px]'
-                      : 'p-2'
-                  } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
-                >
-                  <SkipBack className="w-4 h-4" />
-                </button>
-
-                {/* Play / Pause — fixed width so state labels never shift neighboring controls */}
-                <button
-                  type="button"
-                  onClick={handleTogglePlayPause}
-                  className="inline-flex items-center justify-center gap-2 w-[134px] sm:w-[146px] px-4 py-2 text-xs sm:text-[13px] rounded-xl bg-slate-900/90 dark:bg-sky-500/85 hover:bg-slate-900 dark:hover:bg-sky-500 text-white font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {speechState.isPlaying && !speechState.isPaused ? (
-                    speechState.isSynthesizing ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        <span>Preparing…</span>
-                      </>
-                    ) : (
-                      <>
-                        <Pause className="w-4 h-4 fill-current shrink-0" />
-                        <span>Pause</span>
-                      </>
-                    )
-                  ) : (
-                    <>
-                      <Play className="w-4 h-4 fill-current shrink-0" />
-                      <span className="truncate font-mono-num">
-                        {cuedWordTarget
-                          ? `From "${cuedWordTarget.wordText}"`
-                          : speechState.isPaused
-                            ? 'Resume'
-                            : `Read Page ${currentPageNumber}`}
-                      </span>
-                    </>
-                  )}
-                </button>
-
-                {/* Next paragraph */}
-                <button
-                  type="button"
-                  aria-label="Next paragraph"
-                  onClick={() => handleStepParagraph(1)}
-                  title="Next paragraph"
-                  className={`${
-                    env.layout.isTouchFriendly
-                      ? 'p-2 min-w-[40px] min-h-[40px]'
-                      : 'p-2'
-                  } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
-                >
-                  <SkipForward className="w-4 h-4" />
-                </button>
+                Page {scrubState.pageNumber} / {currentDocument.pageCount}
               </div>
+            )}
 
-              {/* Exit Immersive Mode button — appears cleanly inside the minimal capsule */}
-              {onExitFocusDimmed && (
+            <div
+              role="region"
+              aria-label="Audio playback controls"
+              className={`${
+                hideDockForKeyboard ? 'pointer-events-none' : 'pointer-events-auto'
+              } liquid-glass-bar relative rounded-2xl text-xs sm:text-sm overflow-hidden text-black dark:text-white max-w-full transition-all ${
+                isFocusDimmed
+                  ? 'duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-lg'
+                  : 'duration-150 ease-out'
+              }`}
+            >
+              {isPhoneAudioBar ? (
+                /* Dedicated Phone Dock: 40-44px touch targets that fit cleanly on 320px+ screens */
                 <div
-                  aria-hidden={!isFocusDimmed}
-                  className={`grid transition-[grid-template-columns,margin,opacity] ${
+                  className={`flex items-center justify-center gap-1 transition-[padding] ${
                     isFocusDimmed
-                      ? 'grid-cols-[1fr] ml-1.5 opacity-100 duration-200 ease-out'
-                      : 'grid-cols-[0fr] ml-0 opacity-0 pointer-events-none duration-150 ease-out'
+                      ? 'px-2 py-1 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+                      : isCompactLandscape
+                        ? 'px-2 pt-1 pb-2 min-h-[42px] duration-150 ease-out'
+                        : 'px-2 pt-1.5 pb-3 min-h-[48px] duration-150 ease-out'
                   }`}
                 >
-                  <div className="min-w-0 overflow-hidden flex items-center gap-1.5">
-                    <div className="h-4 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+                  {/* Previous paragraph */}
+                  <button
+                    type="button"
+                    aria-label="Previous paragraph"
+                    tabIndex={hideDockForKeyboard ? -1 : 0}
+                    onClick={() => handleStepParagraph(-1)}
+                    title="Previous paragraph"
+                    className={`${
+                      isCompactLandscape ? 'w-9 h-9' : 'w-10 h-10'
+                    } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
+                  >
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+
+                  {/* Compact Play / Pause */}
+                  <button
+                    type="button"
+                    tabIndex={hideDockForKeyboard ? -1 : 0}
+                    onClick={handleTogglePlayPause}
+                    className={`inline-flex items-center justify-center gap-1.5 ${
+                      isCompactLandscape
+                        ? 'h-9 px-3 text-xs min-w-[78px]'
+                        : 'h-10 px-3.5 text-xs min-w-[84px]'
+                    } max-w-[116px] rounded-xl bg-slate-900/90 dark:bg-sky-500/85 hover:bg-slate-900 dark:hover:bg-sky-500 text-white font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
+                  >
+                    {speechState.isPlaying && !speechState.isPaused ? (
+                      speechState.isSynthesizing ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          <span>Loading</span>
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="w-4 h-4 fill-current shrink-0" />
+                          <span>Pause</span>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <Play className="w-4 h-4 fill-current shrink-0" />
+                        <span className="truncate">
+                          {speechState.isPaused
+                            ? 'Resume'
+                            : cuedWordTarget
+                              ? cuedWordTarget.wordText
+                              : 'Read'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+
+                  {/* Next paragraph */}
+                  <button
+                    type="button"
+                    aria-label="Next paragraph"
+                    tabIndex={hideDockForKeyboard ? -1 : 0}
+                    onClick={() => handleStepParagraph(1)}
+                    title="Next paragraph"
+                    className={`${
+                      isCompactLandscape ? 'w-9 h-9' : 'w-10 h-10'
+                    } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
+                  >
+                    <SkipForward className="w-4 h-4" />
+                  </button>
+
+                  {/* Stop — slides in only while audio is active so idle phone dock stays compact */}
+                  {speechState.isPlaying && !isFocusDimmed && (
                     <button
                       type="button"
-                      tabIndex={isFocusDimmed ? 0 : -1}
-                      onClick={onExitFocusDimmed}
-                      aria-label="Exit immersive mode"
-                      title="Exit immersive mode (Esc)"
-                      className="p-2 rounded-xl text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0"
+                      aria-label="Stop reading"
+                      tabIndex={hideDockForKeyboard ? -1 : 0}
+                      onClick={() => ttsEngine.stop()}
+                      title="Stop reading"
+                      className={`${
+                        isCompactLandscape ? 'w-9 h-9' : 'w-10 h-10'
+                      } inline-flex items-center justify-center rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0`}
                     >
-                      <Minimize2 className="w-4 h-4" />
+                      <Square className="w-4 h-4 fill-current" />
                     </button>
+                  )}
+
+                  {/* Exit Immersive Mode button */}
+                  {onExitFocusDimmed && isFocusDimmed && (
+                    <>
+                      <div className="h-4 w-px bg-slate-900/15 dark:bg-white/15 shrink-0 mx-0.5" />
+                      <button
+                        type="button"
+                        tabIndex={hideDockForKeyboard ? -1 : 0}
+                        onClick={onExitFocusDimmed}
+                        aria-label="Exit focus mode"
+                        title="Exit focus mode"
+                        className={`${
+                          isCompactLandscape ? 'w-9 h-9' : 'w-10 h-10'
+                        } inline-flex items-center justify-center rounded-xl text-neutral-600 dark:text-neutral-300 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
+                      >
+                        <Minimize2 className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+
+                  {/* Voice/Speed pill */}
+                  {!isFocusDimmed && (
+                    <>
+                      <div className="h-4 w-px bg-slate-900/15 dark:bg-white/15 shrink-0 mx-0.5" />
+                      <button
+                        type="button"
+                        tabIndex={hideDockForKeyboard ? -1 : 0}
+                        aria-expanded={isAudioSettingsOpen}
+                        aria-haspopup="dialog"
+                        aria-label="Voice speed, language and citation skip settings"
+                        onClick={() => setIsAudioSettingsOpen((prev) => !prev)}
+                        className={`inline-flex items-center gap-1 px-2.5 ${
+                          isCompactLandscape ? 'h-9 text-xs' : 'h-10 text-xs'
+                        } rounded-xl border font-mono-num font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          isAudioSettingsOpen
+                            ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
+                            : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100'
+                        }`}
+                      >
+                        <span>
+                          {formattedRateLabel}x·{speechState.lang.slice(0, 2).toUpperCase()}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div
+                  className={`flex items-center overflow-x-auto no-scrollbar lg:overflow-visible transition-[padding] ${
+                    isFocusDimmed
+                      ? 'px-3 py-2.5 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+                      : isTabletPortrait
+                        ? 'px-3.5 pt-2 pb-3.5 min-h-[58px] duration-150 ease-out'
+                        : 'px-4 sm:px-5 pt-2.5 pb-3.5 min-h-[60px] duration-150 ease-out'
+                  }`}
+                >
+                  {/* Primary playback controls — always visible in active reading focus mode */}
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    {/* Previous paragraph */}
+                    <button
+                      type="button"
+                      aria-label="Previous paragraph"
+                      onClick={() => handleStepParagraph(-1)}
+                      title="Previous paragraph"
+                      className={`${
+                        env.layout.isTouchFriendly
+                          ? 'p-2 min-w-[44px] min-h-[44px]'
+                          : 'p-2'
+                      } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
+                    >
+                      <SkipBack className="w-4 h-4" />
+                    </button>
+
+                    {/* Play / Pause — fixed width so state labels never shift neighboring controls */}
+                    <button
+                      type="button"
+                      onClick={handleTogglePlayPause}
+                      className={`inline-flex items-center justify-center gap-2 w-[134px] sm:w-[146px] px-4 ${
+                        env.layout.isTouchFriendly ? 'min-h-[42px]' : 'py-2'
+                      } text-xs sm:text-[13px] rounded-xl bg-slate-900/90 dark:bg-sky-500/85 hover:bg-slate-900 dark:hover:bg-sky-500 text-white font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
+                    >
+                      {speechState.isPlaying && !speechState.isPaused ? (
+                        speechState.isSynthesizing ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            <span>Preparing…</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="w-4 h-4 fill-current shrink-0" />
+                            <span>Pause</span>
+                          </>
+                        )
+                      ) : (
+                        <>
+                          <Play className="w-4 h-4 fill-current shrink-0" />
+                          <span className="truncate font-mono-num">
+                            {cuedWordTarget
+                              ? `From "${cuedWordTarget.wordText}"`
+                              : speechState.isPaused
+                                ? 'Resume'
+                                : `Read Page ${currentPageNumber}`}
+                          </span>
+                        </>
+                      )}
+                    </button>
+
+                    {/* Next paragraph */}
+                    <button
+                      type="button"
+                      aria-label="Next paragraph"
+                      onClick={() => handleStepParagraph(1)}
+                      title="Next paragraph"
+                      className={`${
+                        env.layout.isTouchFriendly
+                          ? 'p-2 min-w-[44px] min-h-[44px]'
+                          : 'p-2'
+                      } inline-flex items-center justify-center rounded-xl text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
+                    >
+                      <SkipForward className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Exit Immersive Mode button — appears cleanly inside the minimal capsule */}
+                  {onExitFocusDimmed && (
+                    <div
+                      aria-hidden={!isFocusDimmed}
+                      className={`grid transition-[grid-template-columns,margin,opacity] ${
+                        isFocusDimmed
+                          ? 'grid-cols-[1fr] ml-1.5 opacity-100 duration-200 ease-out'
+                          : 'grid-cols-[0fr] ml-0 opacity-0 pointer-events-none duration-150 ease-out'
+                      }`}
+                    >
+                      <div className="min-w-0 overflow-hidden flex items-center gap-1.5">
+                        <div className="h-4 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+                        <button
+                          type="button"
+                          tabIndex={isFocusDimmed ? 0 : -1}
+                          onClick={onExitFocusDimmed}
+                          aria-label="Exit immersive mode"
+                          title="Exit immersive mode (Esc)"
+                          className={`${
+                            env.layout.isTouchFriendly
+                              ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
+                              : 'p-2'
+                          } rounded-xl text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
+                        >
+                          <Minimize2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Secondary controls — full inline controls on tablet & desktop */}
+                  <div
+                    aria-hidden={isFocusDimmed}
+                    className={`grid transition-[grid-template-columns,margin,opacity] ${
+                      isFocusDimmed
+                        ? 'grid-cols-[0fr] ml-0 opacity-0 pointer-events-none duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+                        : 'grid-cols-[1fr] ml-1.5 sm:ml-2 opacity-100 duration-150 ease-out'
+                    }`}
+                  >
+                    <div className="min-w-0 overflow-hidden flex items-center gap-1.5 sm:gap-2 py-0.5">
+                      {/* Stop — always occupies a fixed slot when expanded */}
+                      <button
+                        type="button"
+                        aria-label="Stop reading"
+                        disabled={!speechState.isPlaying}
+                        tabIndex={isFocusDimmed ? -1 : 0}
+                        onClick={() => ttsEngine.stop()}
+                        title="Stop reading"
+                        className={`${
+                          env.layout.isTouchFriendly
+                            ? 'p-2 min-w-[44px] min-h-[44px]'
+                            : 'p-2'
+                        } inline-flex items-center justify-center rounded-xl transition-colors shrink-0 ${
+                          speechState.isPlaying
+                            ? 'text-neutral-700 dark:text-neutral-200 hover:text-rose-600 hover:bg-rose-500/15 dark:hover:bg-rose-500/20 cursor-pointer'
+                            : 'text-neutral-400/50 dark:text-neutral-600/60 cursor-default'
+                        }`}
+                      >
+                        <Square className="w-4 h-4" />
+                      </button>
+
+                      <>
+                        {/* Fixed-width spoken status slot — hidden on narrower portrait tablets so all controls fit cleanly */}
+                        {!isTabletPortrait && (
+                          <div
+                            aria-live="off"
+                            className="hidden lg:flex items-center gap-2 w-[142px] px-2.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/10 overflow-hidden shrink-0"
+                          >
+                            {speechState.isSynthesizing ? (
+                              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-sky-600 dark:text-sky-400" />
+                            ) : (
+                              <Volume2
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  speechState.isPlaying && !speechState.isPaused
+                                    ? 'text-amber-500'
+                                    : 'text-neutral-500 dark:text-neutral-400'
+                                }`}
+                              />
+                            )}
+                            <span
+                              ref={statusWordTextRef}
+                              className="min-w-0 flex-1 truncate text-xs font-medium text-neutral-800 dark:text-neutral-100"
+                            >
+                              {speechState.isSynthesizing
+                                ? 'Preparing…'
+                                : speechState.isPlaying && !speechState.isPaused
+                                  ? ttsEngine.getState().currentWordText || 'Reading…'
+                                  : speechState.isPaused
+                                    ? 'Paused'
+                                    : 'Ready'}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="h-5 w-px bg-slate-900/15 dark:bg-white/15 mx-0.5 shrink-0" />
+
+                        {/* Skip parenthetical citations toggle */}
+                        <button
+                          type="button"
+                          aria-pressed={speechState.skipCitations}
+                          onClick={() =>
+                            ttsEngine.setSkipCitations(!speechState.skipCitations)
+                          }
+                          title={
+                            speechState.skipCitations
+                              ? 'Smart citation skip active: skips author/year references while keeping quotes — click to read everything'
+                              : 'Reading all citations — click to skip author/year references'
+                          }
+                          className={`inline-flex items-center justify-center gap-1.5 ${
+                            isTabletPortrait ? 'w-[80px] px-1.5' : 'w-[96px] px-2.5'
+                          } ${
+                            env.layout.isTouchFriendly ? 'min-h-[38px]' : 'py-1.5'
+                          } rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            speechState.skipCitations
+                              ? 'bg-sky-500/18 dark:bg-sky-400/20 text-sky-900 dark:text-sky-200 border-sky-500/40 dark:border-sky-400/35'
+                              : 'bg-slate-900/[0.05] dark:bg-white/[0.07] text-neutral-700 dark:text-neutral-300 border-slate-900/10 dark:border-white/12 hover:text-black dark:hover:text-white'
+                          }`}
+                        >
+                          <span className="font-mono-num text-[11px]">(ref)</span>
+                          <span>
+                            {speechState.skipCitations ? 'Skip ON' : 'Skip OFF'}
+                          </span>
+                        </button>
+
+                        <div className="h-5 w-px bg-slate-900/15 dark:bg-white/15 mx-0.5 shrink-0" />
+
+                        {/* Smooth Magnetic Speed Controls (0.5x–2x, -/+ presets, magnetic detents on 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x) */}
+                        <div
+                          title={`Playback speed (${formattedRateLabel}x) — use -/+ buttons, drag slider (snaps to 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x), or click speed to reset`}
+                          className="flex items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
+                        >
+                          <Gauge className="hidden sm:block w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-0.5" />
+                          <button
+                            type="button"
+                            aria-label="Decrease playback speed"
+                            title="Slower playback speed"
+                            disabled={speechState.rate <= MIN_SPEED + 0.001}
+                            onClick={() =>
+                              handleChangeSpeed(stepSpeedRate(speechState.rate, -1))
+                            }
+                            className={`${
+                              env.layout.isTouchFriendly ? 'w-8 h-8' : 'w-5 h-5'
+                            } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <div
+                            className={`relative flex items-center ${
+                              isTabletPortrait ? 'w-14' : 'w-16 sm:w-22'
+                            }`}
+                          >
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
+                            >
+                              {SPEED_SNAP_TARGETS.map((target) => {
+                                const pct =
+                                  ((target - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) *
+                                  100;
+                                const isActive =
+                                  Math.abs(speechState.rate - target) < 0.005;
+                                return (
+                                  <span
+                                    key={target}
+                                    style={{ left: `${pct}%` }}
+                                    className={`absolute top-0 -translate-x-1/2 w-[2px] h-[2px] rounded-full transition-colors ${
+                                      isActive
+                                        ? 'bg-sky-600 dark:bg-sky-400'
+                                        : 'bg-slate-900/25 dark:bg-white/30'
+                                    }`}
+                                  />
+                                );
+                              })}
+                            </div>
+                            <input
+                              type="range"
+                              aria-label="Playback speed"
+                              min={MIN_SPEED}
+                              max={MAX_SPEED}
+                              step={0.01}
+                              value={speechState.rate}
+                              onChange={(e) =>
+                                handleChangeSpeed(
+                                  snapSpeedRate(parseFloat(e.target.value))
+                                )
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  handleChangeSpeed(
+                                    stepSpeedRate(speechState.rate, 1)
+                                  );
+                                } else if (
+                                  e.key === 'ArrowLeft' ||
+                                  e.key === 'ArrowDown'
+                                ) {
+                                  e.preventDefault();
+                                  handleChangeSpeed(
+                                    stepSpeedRate(speechState.rate, -1)
+                                  );
+                                }
+                              }}
+                              style={
+                                {
+                                  '--slider-pct': `${((speechState.rate - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) * 100}%`,
+                                } as React.CSSProperties
+                              }
+                              className="lector-slider relative z-10 w-full"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            aria-label="Increase playback speed"
+                            title="Faster playback speed"
+                            disabled={speechState.rate >= MAX_SPEED - 0.001}
+                            onClick={() =>
+                              handleChangeSpeed(stepSpeedRate(speechState.rate, 1))
+                            }
+                            className={`${
+                              env.layout.isTouchFriendly ? 'w-8 h-8' : 'w-5 h-5'
+                            } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Reset playback speed to 1x"
+                            onClick={() => handleChangeSpeed(1.0)}
+                            title="Click to reset speed to 1x"
+                            className="w-[38px] text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors shrink-0"
+                          >
+                            {formattedRateLabel}x
+                          </button>
+                        </div>
+
+                        <div className="h-5 w-px bg-slate-900/15 dark:bg-white/15 mx-0.5 shrink-0" />
+
+                        {/* Voice / Language & Native Narrator selector (EN / SV / IT / ES, auto-detected per PDF) */}
+                        <div
+                          title="Voice language & native narrator (auto-detected per PDF: English / Swedish / Italian / Spanish)"
+                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl hover:bg-slate-900/[0.07] dark:hover:bg-white/12 shrink-0 transition-colors"
+                        >
+                          <Globe className="w-4 h-4 text-neutral-600 dark:text-neutral-300 shrink-0" />
+                          <select
+                            aria-label="Voice language"
+                            value={speechState.lang}
+                            onChange={(e) =>
+                              ttsEngine.setLang(e.target.value as SupportedDocLang)
+                            }
+                            className="text-xs font-semibold bg-transparent text-neutral-800 dark:text-neutral-100 focus:outline-none cursor-pointer"
+                          >
+                            <option
+                              value="en-US"
+                              className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            >
+                              EN
+                            </option>
+                            <option
+                              value="sv-SE"
+                              className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            >
+                              SV
+                            </option>
+                            <option
+                              value="it-IT"
+                              className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            >
+                              IT
+                            </option>
+                            <option
+                              value="es-ES"
+                              className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            >
+                              ES
+                            </option>
+                          </select>
+                          <span
+                            aria-hidden="true"
+                            className="text-slate-900/25 dark:text-white/25 text-xs select-none"
+                          >
+                            ·
+                          </span>
+                          <select
+                            aria-label="Neural narrator voice"
+                            value={speechState.voice}
+                            onChange={(e) =>
+                              ttsEngine.setVoice(
+                                e.target.value as SupportedNeuralVoice
+                              )
+                            }
+                            className="text-xs font-medium bg-transparent text-neutral-700 dark:text-neutral-200 focus:outline-none cursor-pointer max-w-[76px]"
+                          >
+                            {getVoicesForLang(speechState.lang).map((opt) => (
+                              <option
+                                key={opt.id}
+                                value={opt.id}
+                                className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                              >
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Secondary controls — full inline controls on tablet & desktop */}
+              {/* Interactive page scrubber along the bottom edge of the floating dock */}
+              {!isFocusDimmed && currentDocument.pages.length > 1 && (
+                <div
+                  role="slider"
+                  tabIndex={hideDockForKeyboard ? -1 : 0}
+                  aria-label="Scrub through document pages"
+                  aria-valuemin={1}
+                  aria-valuemax={currentDocument.pageCount}
+                  aria-valuenow={scrubState ? scrubState.pageNumber : currentPageNumber}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    scrubPointerIdRef.current = e.pointerId;
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {}
+                    updateScrubFromClientX(e.clientX);
+                  }}
+                  onPointerMove={(e) => {
+                    if (scrubPointerIdRef.current !== e.pointerId) return;
+                    updateScrubFromClientX(e.clientX);
+                  }}
+                  onPointerUp={(e) => {
+                    if (scrubPointerIdRef.current !== e.pointerId) return;
+                    scrubPointerIdRef.current = null;
+                    try {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    } catch {}
+                    const finalScrub = updateScrubFromClientX(e.clientX) || scrubState;
+                    setScrubState(null);
+                    if (finalScrub) {
+                      onSelectPage(finalScrub.pageNumber);
+                      const el = pageRefs.current[finalScrub.pageNumber];
+                      if (el) {
+                        scrollElementIntoReaderView(el, 'start', false);
+                      }
+                    }
+                  }}
+                  onPointerCancel={(e) => {
+                    if (scrubPointerIdRef.current === e.pointerId) {
+                      scrubPointerIdRef.current = null;
+                      setScrubState(null);
+                    }
+                  }}
+                  title="Drag or tap to scrub pages"
+                  className="absolute left-2.5 right-2.5 bottom-0 h-4 touch-none cursor-ew-resize z-20"
+                />
+              )}
+
+              {/* Inset smooth reading progress line inside the lower floating menu */}
               <div
-                aria-hidden={isFocusDimmed}
-                className={`grid transition-[grid-template-columns,margin,opacity] ${
+                ref={progressBarTrackRef}
+                role="progressbar"
+                aria-label="Document reading progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(scrubberWidthPct)}
+                className={`pointer-events-none absolute left-3.5 right-3.5 bottom-[4px] ${
+                  scrubState ? 'h-[6px]' : 'h-[3.5px]'
+                } rounded-full overflow-hidden bg-slate-900/10 dark:bg-white/15 transition-all ${
                   isFocusDimmed
-                    ? 'grid-cols-[0fr] ml-0 opacity-0 pointer-events-none duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
-                    : 'grid-cols-[1fr] ml-1.5 sm:ml-2 opacity-100 duration-150 ease-out'
+                    ? 'opacity-0 duration-200 ease-out'
+                    : 'opacity-100 duration-150 ease-out'
                 }`}
               >
-                <div className="min-w-0 overflow-hidden flex items-center gap-1.5 sm:gap-2 py-0.5">
-                  {/* Stop — always occupies a fixed slot when expanded */}
-                  <button
-                    type="button"
-                    aria-label="Stop reading"
-                    disabled={!speechState.isPlaying}
-                    tabIndex={isFocusDimmed ? -1 : 0}
-                    onClick={() => ttsEngine.stop()}
-                    title="Stop reading"
-                    className={`${
-                      env.layout.isTouchFriendly
-                        ? 'p-2 min-w-[40px] min-h-[40px]'
-                        : 'p-2'
-                    } inline-flex items-center justify-center rounded-xl transition-colors shrink-0 ${
-                      speechState.isPlaying
-                        ? 'text-neutral-700 dark:text-neutral-200 hover:text-rose-600 hover:bg-rose-500/15 dark:hover:bg-rose-500/20 cursor-pointer'
-                        : 'text-neutral-400/50 dark:text-neutral-600/60 cursor-default'
-                    }`}
-                  >
-                    <Square className="w-4 h-4" />
-                  </button>
-
-                  <>
-                    {/* Fixed-width spoken status slot — hidden on narrower portrait tablets so all controls fit cleanly */}
-                    {!isTabletPortrait && (
-                      <div
-                        aria-live="off"
-                        className="hidden lg:flex items-center gap-2 w-[142px] px-2.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/10 overflow-hidden shrink-0"
-                      >
-                        {speechState.isSynthesizing ? (
-                          <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-sky-600 dark:text-sky-400" />
-                        ) : (
-                          <Volume2
-                            className={`w-3.5 h-3.5 shrink-0 ${
-                              speechState.isPlaying && !speechState.isPaused
-                                ? 'text-amber-500'
-                                : 'text-neutral-500 dark:text-neutral-400'
-                            }`}
-                          />
-                        )}
-                        <span
-                          ref={statusWordTextRef}
-                          className="min-w-0 flex-1 truncate text-xs font-medium text-neutral-800 dark:text-neutral-100"
-                        >
-                          {speechState.isSynthesizing
-                            ? 'Preparing…'
-                            : speechState.isPlaying && !speechState.isPaused
-                              ? ttsEngine.getState().currentWordText || 'Reading…'
-                              : speechState.isPaused
-                                ? 'Paused'
-                                : 'Ready'}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="h-5 w-px bg-slate-900/15 dark:bg-white/15 mx-0.5 shrink-0" />
-
-                    {/* Skip parenthetical citations toggle */}
-                    <button
-                      type="button"
-                      aria-pressed={speechState.skipCitations}
-                      onClick={() =>
-                        ttsEngine.setSkipCitations(!speechState.skipCitations)
-                      }
-                      title={
-                        speechState.skipCitations
-                          ? 'Smart citation skip active: skips author/year references while keeping quotes — click to read everything'
-                          : 'Reading all citations — click to skip author/year references'
-                      }
-                      className={`inline-flex items-center justify-center gap-1.5 ${
-                        isTabletPortrait ? 'w-[80px] px-1.5' : 'w-[96px] px-2.5'
-                      } py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        speechState.skipCitations
-                          ? 'bg-sky-500/18 dark:bg-sky-400/20 text-sky-900 dark:text-sky-200 border-sky-500/40 dark:border-sky-400/35'
-                          : 'bg-slate-900/[0.05] dark:bg-white/[0.07] text-neutral-700 dark:text-neutral-300 border-slate-900/10 dark:border-white/12 hover:text-black dark:hover:text-white'
-                      }`}
-                    >
-                      <span className="font-mono-num text-[11px]">(ref)</span>
-                      <span>
-                        {speechState.skipCitations ? 'Skip ON' : 'Skip OFF'}
-                      </span>
-                    </button>
-
-                    <div className="h-5 w-px bg-slate-900/15 dark:bg-white/15 mx-0.5 shrink-0" />
-
-                    {/* Smooth Magnetic Speed Controls (0.5x–2x, -/+ presets, magnetic detents on 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x) */}
-                    <div
-                      title={`Playback speed (${formattedRateLabel}x) — use -/+ buttons, drag slider (snaps to 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x), or click speed to reset`}
-                      className="flex items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
-                    >
-                      <Gauge className="hidden sm:block w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-0.5" />
-                      <button
-                        type="button"
-                        aria-label="Decrease playback speed"
-                        title="Slower playback speed"
-                        disabled={speechState.rate <= MIN_SPEED + 0.001}
-                        onClick={() =>
-                          handleChangeSpeed(stepSpeedRate(speechState.rate, -1))
-                        }
-                        className="w-5 h-5 inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
-                      >
-                        <Minus className="w-3 h-3" />
-                      </button>
-                      <div
-                        className={`relative flex items-center ${
-                          isTabletPortrait ? 'w-14' : 'w-16 sm:w-22'
-                        }`}
-                      >
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
-                        >
-                          {SPEED_SNAP_TARGETS.map((target) => {
-                            const pct =
-                              ((target - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) *
-                              100;
-                            const isActive =
-                              Math.abs(speechState.rate - target) < 0.005;
-                            return (
-                              <span
-                                key={target}
-                                style={{ left: `${pct}%` }}
-                                className={`absolute top-0 -translate-x-1/2 w-[2px] h-[2px] rounded-full transition-colors ${
-                                  isActive
-                                    ? 'bg-sky-600 dark:bg-sky-400'
-                                    : 'bg-slate-900/25 dark:bg-white/30'
-                                }`}
-                              />
-                            );
-                          })}
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Playback speed"
-                          min={MIN_SPEED}
-                          max={MAX_SPEED}
-                          step={0.01}
-                          value={speechState.rate}
-                          onChange={(e) =>
-                            handleChangeSpeed(
-                              snapSpeedRate(parseFloat(e.target.value))
-                            )
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                              e.preventDefault();
-                              handleChangeSpeed(
-                                stepSpeedRate(speechState.rate, 1)
-                              );
-                            } else if (
-                              e.key === 'ArrowLeft' ||
-                              e.key === 'ArrowDown'
-                            ) {
-                              e.preventDefault();
-                              handleChangeSpeed(
-                                stepSpeedRate(speechState.rate, -1)
-                              );
-                            }
-                          }}
-                          style={
-                            {
-                              '--slider-pct': `${((speechState.rate - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) * 100}%`,
-                            } as React.CSSProperties
-                          }
-                          className="lector-slider relative z-10 w-full"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        aria-label="Increase playback speed"
-                        title="Faster playback speed"
-                        disabled={speechState.rate >= MAX_SPEED - 0.001}
-                        onClick={() =>
-                          handleChangeSpeed(stepSpeedRate(speechState.rate, 1))
-                        }
-                        className="w-5 h-5 inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
-                      >
-                        <Plus className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Reset playback speed to 1x"
-                        onClick={() => handleChangeSpeed(1.0)}
-                        title="Click to reset speed to 1x"
-                        className="w-[38px] text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors shrink-0"
-                      >
-                        {formattedRateLabel}x
-                      </button>
-                    </div>
-
-                    <div className="h-5 w-px bg-slate-900/15 dark:bg-white/15 mx-0.5 shrink-0" />
-
-                    {/* Voice / Language & Native Narrator selector (EN / SV / IT / ES, auto-detected per PDF) */}
-                    <div
-                      title="Voice language & native narrator (auto-detected per PDF: English / Swedish / Italian / Spanish)"
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl hover:bg-slate-900/[0.07] dark:hover:bg-white/12 shrink-0 transition-colors"
-                    >
-                      <Globe className="w-4 h-4 text-neutral-600 dark:text-neutral-300 shrink-0" />
-                      <select
-                        aria-label="Voice language"
-                        value={speechState.lang}
-                        onChange={(e) =>
-                          ttsEngine.setLang(e.target.value as SupportedDocLang)
-                        }
-                        className="text-xs font-semibold bg-transparent text-neutral-800 dark:text-neutral-100 focus:outline-none cursor-pointer"
-                      >
-                        <option
-                          value="en-US"
-                          className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                        >
-                          EN
-                        </option>
-                        <option
-                          value="sv-SE"
-                          className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                        >
-                          SV
-                        </option>
-                        <option
-                          value="it-IT"
-                          className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                        >
-                          IT
-                        </option>
-                        <option
-                          value="es-ES"
-                          className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                        >
-                          ES
-                        </option>
-                      </select>
-                      <span
-                        aria-hidden="true"
-                        className="text-slate-900/25 dark:text-white/25 text-xs select-none"
-                      >
-                        ·
-                      </span>
-                      <select
-                        aria-label="Neural narrator voice"
-                        value={speechState.voice}
-                        onChange={(e) =>
-                          ttsEngine.setVoice(
-                            e.target.value as SupportedNeuralVoice
-                          )
-                        }
-                        className="text-xs font-medium bg-transparent text-neutral-700 dark:text-neutral-200 focus:outline-none cursor-pointer max-w-[76px]"
-                      >
-                        {getVoicesForLang(speechState.lang).map((opt) => (
-                          <option
-                            key={opt.id}
-                            value={opt.id}
-                            className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                          >
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </>
-                </div>
+                <div
+                  ref={progressBarFillRef}
+                  className={`h-full bg-sky-600/90 dark:bg-sky-400/90 rounded-full ${
+                    scrubState
+                      ? 'transition-none'
+                      : speechState.isPlaying
+                        ? 'transition-[width] duration-200 ease-out'
+                        : 'transition-[width] duration-75 ease-linear'
+                  }`}
+                  style={{ width: `${scrubberWidthPct.toFixed(2)}%` }}
+                />
               </div>
             </div>
-          )}
-
-          {/* Inset smooth reading progress line inside the lower floating menu */}
-          <div
-            ref={progressBarTrackRef}
-            role="progressbar"
-            aria-label="Document reading progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(lastProgressPercentRef.current)}
-            className={`pointer-events-none absolute left-3.5 right-3.5 bottom-[4px] h-[3.5px] rounded-full overflow-hidden bg-slate-900/10 dark:bg-white/15 transition-opacity ${
-              isFocusDimmed
-                ? 'opacity-0 duration-200 ease-out'
-                : 'opacity-100 duration-150 ease-out'
-            }`}
-          >
-            <div
-              ref={progressBarFillRef}
-              className={`h-full bg-sky-600/90 dark:bg-sky-400/90 rounded-full ${
-                speechState.isPlaying
-                  ? 'transition-[width] duration-200 ease-out'
-                  : 'transition-[width] duration-75 ease-linear'
-              }`}
-              style={{ width: `${lastProgressPercentRef.current.toFixed(2)}%` }}
-            />
           </div>
-        </div>
-      </div>
+        );
+      })()}
     </div>
   );
 });

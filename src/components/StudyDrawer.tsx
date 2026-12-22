@@ -23,6 +23,7 @@ import type {
 import { extractPdfOutline } from '../services/outlineUtils';
 import { getPdfProxyForDocument } from '../services/pdfLoader';
 import { useEnvironment } from '../hooks/useEnvironment';
+import { shouldDismissSheetSwipe } from '../services/mobileReaderUtils';
 
 export type StudyDrawerTab = 'notes' | 'outline' | 'bookmarks';
 
@@ -87,6 +88,15 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
   const [outlineLoadedKey, setOutlineLoadedKey] = useState<string | null>(null);
 
   const activeOutlineRef = useRef<HTMLButtonElement | null>(null);
+  const [sheetDragY, setSheetDragY] = useState<number>(0);
+  const sheetSwipeRef = useRef<{ startY: number; startTime: number } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSheetDragY(0);
+      sheetSwipeRef.current = null;
+    }
+  }, [isOpen]);
 
   const docHighlights = useMemo(() => {
     return highlights
@@ -230,25 +240,67 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
   if (!isOpen) return null;
 
   const isCompactLandscape = env.layout.isCompactLandscape;
+  const isPhoneBottomSheet = env.isPhone && !isCompactLandscape;
+  const isTouch = env.layout.isTouchFriendly;
   const headerOffset =
     env.layout.headerHeightPx + (isCompactLandscape ? 12 : 16);
   const footerOffset =
     env.layout.footerHeightPx + (isCompactLandscape ? 12 : 16);
 
-  const positionClass = env.isPhone
-    ? 'fixed inset-x-3 z-[48] rounded-2xl shadow-2xl'
-    : 'fixed z-[48] w-[350px] max-w-[calc(100vw-1.5rem)] rounded-2xl shadow-2xl';
+  const positionClass = isPhoneBottomSheet
+    ? 'fixed inset-x-2 z-[48] rounded-t-3xl rounded-b-2xl shadow-2xl lector-sheet-enter'
+    : isCompactLandscape
+      ? 'fixed z-[48] w-[min(360px,78vw)] rounded-2xl shadow-2xl lector-sidebar-enter'
+      : 'fixed z-[48] w-[350px] max-w-[calc(100vw-1.5rem)] rounded-2xl shadow-2xl lector-sidebar-enter';
 
-  const positionStyle: React.CSSProperties = env.isPhone
+  const positionStyle: React.CSSProperties = isPhoneBottomSheet
     ? {
-        top: `calc(var(--sat) + ${headerOffset}px)`,
-        bottom: `calc(var(--sab) + ${footerOffset}px)`,
+        bottom: 'calc(var(--sab) + 0.5rem)',
+        maxHeight:
+          'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 3.75rem)',
+        transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
+        transition: sheetSwipeRef.current ? 'none' : 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
       }
-    : {
-        left: 'calc(var(--sal) + 0.75rem)',
-        top: `calc(var(--sat) + ${headerOffset}px)`,
-        bottom: `calc(var(--sab) + ${footerOffset}px)`,
-      };
+    : isCompactLandscape
+      ? {
+          left: 'calc(var(--sal) + 0.5rem)',
+          top: 'calc(var(--sat) + 0.5rem)',
+          bottom: 'calc(var(--sab) + 0.5rem)',
+        }
+      : {
+          left: 'calc(var(--sal) + 0.75rem)',
+          top: `calc(var(--sat) + ${headerOffset}px)`,
+          bottom: `calc(var(--sab) + ${footerOffset}px)`,
+        };
+
+  const handleSheetTouchStart = (e: React.TouchEvent) => {
+    if (!isPhoneBottomSheet || e.touches.length !== 1) return;
+    sheetSwipeRef.current = {
+      startY: e.touches[0].clientY,
+      startTime: Date.now(),
+    };
+  };
+
+  const handleSheetTouchMove = (e: React.TouchEvent) => {
+    if (!sheetSwipeRef.current || e.touches.length !== 1) return;
+    const dy = Math.max(0, e.touches[0].clientY - sheetSwipeRef.current.startY);
+    setSheetDragY(dy);
+  };
+
+  const handleSheetTouchEnd = (e: React.TouchEvent) => {
+    const start = sheetSwipeRef.current;
+    sheetSwipeRef.current = null;
+    if (!start) return;
+    const endY = e.changedTouches[0]?.clientY ?? start.startY;
+    const dy = Math.max(0, endY - start.startY);
+    const dt = Math.max(1, Date.now() - start.startTime);
+    if (shouldDismissSheetSwipe(dy, dy / dt)) {
+      setSheetDragY(0);
+      onClose();
+      return;
+    }
+    setSheetDragY(0);
+  };
 
   const surfaceClass = isSepia
     ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
@@ -321,555 +373,623 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
     },
   ];
 
+  const smallIconBtnCls = isTouch
+    ? 'min-w-[38px] min-h-[38px] inline-flex items-center justify-center'
+    : 'p-1.5';
+
   return (
-    <aside
-      role="region"
-      aria-label="Study drawer"
-      style={positionStyle}
-      className={`${positionClass} ${surfaceClass} backdrop-blur-xl border flex flex-col overflow-hidden font-sans`}
-    >
-      {/* Header */}
-      <div
-        className={`px-3.5 pt-3 pb-2.5 border-b ${borderClass} ${subSurfaceClass} shrink-0 space-y-2.5`}
+    <>
+      {(isPhoneBottomSheet || isCompactLandscape) && (
+        <div
+          aria-hidden="true"
+          onClick={onClose}
+          className="fixed inset-0 z-[47] bg-neutral-900/35 backdrop-blur-[1px] cursor-pointer"
+        />
+      )}
+      <aside
+        role="region"
+        aria-label="Study drawer"
+        style={positionStyle}
+        className={`${positionClass} ${surfaceClass} backdrop-blur-xl border flex flex-col overflow-hidden font-sans`}
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-            <h2 className="font-display text-sm font-bold tracking-tight truncate">
-              Study Panel
-            </h2>
+        {/* Top swipe drag handle on phone bottom sheet */}
+        {isPhoneBottomSheet && (
+          <div
+            onTouchStart={handleSheetTouchStart}
+            onTouchMove={handleSheetTouchMove}
+            onTouchEnd={handleSheetTouchEnd}
+            onTouchCancel={() => {
+              sheetSwipeRef.current = null;
+              setSheetDragY(0);
+            }}
+            className="flex justify-center pt-2 pb-0.5 shrink-0 touch-none cursor-grab active:cursor-grabbing"
+          >
+            <div
+              className={`w-10 h-1 rounded-full ${
+                isSepia ? 'bg-[#C9B38A]' : 'bg-neutral-300 dark:bg-neutral-700'
+              }`}
+            />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close study drawer"
-            title="Close (Esc)"
-            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
-              isSepia
-                ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
-                : 'text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'
+        )}
+
+        {/* Header */}
+        <div
+          onTouchStart={isPhoneBottomSheet ? handleSheetTouchStart : undefined}
+          onTouchMove={isPhoneBottomSheet ? handleSheetTouchMove : undefined}
+          onTouchEnd={isPhoneBottomSheet ? handleSheetTouchEnd : undefined}
+          className={`px-3.5 ${isPhoneBottomSheet ? 'pt-1.5' : 'pt-3'} pb-2.5 border-b ${borderClass} ${subSurfaceClass} shrink-0 space-y-2.5`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+              <h2 className="font-display text-sm font-bold tracking-tight truncate">
+                Study Panel
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close study drawer"
+              title="Close (Esc)"
+              className={`${
+                isTouch
+                  ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
+                  : 'p-1.5'
+              } rounded-xl transition-colors cursor-pointer shrink-0 ${
+                isSepia
+                  ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
+                  : 'text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Tab Bar */}
+          <div
+            role="tablist"
+            aria-label="Study drawer sections"
+            className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${
+              isSepia ? 'bg-[#EFE5CE]' : 'bg-slate-200/70 dark:bg-neutral-900'
             }`}
           >
-            <X className="w-4 h-4" />
-          </button>
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onTabChange(tab.id)}
+                  className={`inline-flex items-center justify-center gap-1 px-1.5 ${
+                    isTouch ? 'min-h-[40px]' : 'py-1.5'
+                  } rounded-lg text-[11px] font-semibold transition-colors cursor-pointer min-w-0 ${
+                    active
+                      ? isSepia
+                        ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
+                        : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
+                      : isSepia
+                        ? 'text-[#6B5740] hover:text-[#2F2418]'
+                        : 'text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white'
+                  }`}
+                >
+                  {tab.icon}
+                  <span className="truncate">{tab.label}</span>
+                  {typeof tab.badge === 'number' && tab.badge > 0 && (
+                    <span
+                      className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none shrink-0 ${
+                        active
+                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                          : isSepia
+                            ? 'bg-[#E3D4B6] text-[#5B4935]'
+                            : 'bg-slate-300/60 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200'
+                      }`}
+                    >
+                      {tab.badge > 99 ? '99+' : tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Tab Bar */}
-        <div
-          role="tablist"
-          aria-label="Study drawer sections"
-          className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${
-            isSepia ? 'bg-[#EFE5CE]' : 'bg-slate-200/70 dark:bg-neutral-900'
-          }`}
-        >
-          {tabs.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onTabChange(tab.id)}
-                className={`inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? isSepia
-                      ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
-                      : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
-                    : isSepia
-                      ? 'text-[#6B5740] hover:text-[#2F2418]'
-                      : 'text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white'
-                }`}
+        {/* Tab Content */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {activeTab === 'notes' && (
+            <>
+              {/* Optional filter when > 4 highlights */}
+              {docHighlights.length > 4 && (
+                <div className={`px-3.5 py-2 border-b ${borderClass} shrink-0`}>
+                  <div className="relative">
+                    <Search
+                      className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${mutedTextClass}`}
+                    />
+                    <input
+                      type="text"
+                      value={notesFilter}
+                      onChange={(e) => setNotesFilter(e.target.value)}
+                      placeholder="Filter highlights or notes…"
+                      aria-label="Filter highlights or notes"
+                      className={`w-full pl-8 pr-9 py-1.5 rounded-lg border ${
+                        isTouch ? 'text-base sm:text-xs min-h-[40px]' : 'text-xs'
+                      } outline-none transition-colors ${inputClass}`}
+                    />
+                    {notesFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setNotesFilter('')}
+                        aria-label="Clear filter"
+                        className={`${
+                          isTouch
+                            ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center right-0.5'
+                            : 'p-0.5 right-2'
+                        } rounded absolute top-1/2 -translate-y-1/2 cursor-pointer ${mutedTextClass} hover:opacity-80`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Highlights list */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-2.5">
+                {docHighlights.length === 0 ? (
+                  <div className="py-10 px-4 text-center space-y-2">
+                    <FileText
+                      className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
+                    />
+                    <p className="text-xs font-semibold">No highlights yet</p>
+                    <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
+                      Select text in the PDF to create yellow underlines and add
+                      margin notes.
+                    </p>
+                  </div>
+                ) : filteredHighlights.length === 0 ? (
+                  <div className="py-8 text-center space-y-1">
+                    <p className="text-xs font-medium">No matching notes</p>
+                    <p className={`text-[11px] ${mutedTextClass}`}>
+                      Try a different search term.
+                    </p>
+                  </div>
+                ) : (
+                  filteredHighlights.map((h) => {
+                    const isEditing = editingHighlightId === h.id;
+                    const cleanQuote = h.selectedText
+                      .replace(/\s+/g, ' ')
+                      .trim();
+                    return (
+                      <div
+                        key={h.id}
+                        className={`rounded-xl border p-2.5 space-y-2 transition-colors ${cardClass}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onJumpToPage(h.pageNumber, h.paragraphId)
+                            }
+                            className="text-left flex-1 min-w-0 cursor-pointer group"
+                          >
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-400/25 text-amber-900 dark:text-amber-200">
+                                p. {h.pageNumber}
+                              </span>
+                            </div>
+                            <p className="text-xs leading-relaxed line-clamp-4">
+                              <span
+                                className={
+                                  isSepia
+                                    ? 'underline decoration-amber-600/80 decoration-2 underline-offset-2'
+                                    : 'underline decoration-amber-400 decoration-2 underline-offset-2'
+                                }
+                              >
+                                {cleanQuote}
+                              </span>
+                            </p>
+                          </button>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label="Edit note"
+                              title="Edit note"
+                              onClick={() => {
+                                setEditingHighlightId(h.id);
+                                setEditingNoteDraft(h.note ?? '');
+                              }}
+                              className={`${smallIconBtnCls} rounded-lg transition-colors cursor-pointer ${
+                                isSepia
+                                  ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
+                                  : 'text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'
+                              }`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Delete highlight"
+                              title="Delete highlight"
+                              onClick={() => void onDeleteHighlight(h.id)}
+                              className={`${smallIconBtnCls} rounded-lg text-neutral-500 hover:text-rose-600 dark:text-neutral-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isEditing ? (
+                          <div className="space-y-2 pt-1">
+                            <textarea
+                              value={editingNoteDraft}
+                              onChange={(e) =>
+                                setEditingNoteDraft(e.target.value)
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setEditingHighlightId(null);
+                                  setEditingNoteDraft('');
+                                }
+                              }}
+                              rows={3}
+                              autoFocus
+                              placeholder="Write a margin note…"
+                              aria-label="Margin note"
+                              className={`w-full px-2.5 py-2 rounded-lg border ${
+                                isTouch ? 'text-base sm:text-xs resize-none' : 'text-xs resize-y'
+                              } outline-none ${inputClass}`}
+                            />
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingHighlightId(null);
+                                  setEditingNoteDraft('');
+                                }}
+                                className={`px-3 ${
+                                  isTouch ? 'min-h-[38px] text-xs' : 'py-1 text-[11px]'
+                                } rounded-lg font-medium cursor-pointer transition-colors ${
+                                  isSepia
+                                    ? 'text-[#6B5740] hover:bg-[#EFE5CE]'
+                                    : 'text-neutral-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingNoteId === h.id}
+                                onClick={() => void handleSaveHighlightNote(h.id)}
+                                className={`inline-flex items-center gap-1 px-3 ${
+                                  isTouch ? 'min-h-[38px] text-xs' : 'py-1 text-[11px]'
+                                } rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer disabled:opacity-60 transition-colors`}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Save</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : h.note?.trim() ? (
+                          <p
+                            className={`text-[11px] leading-relaxed pl-2 border-l-2 border-sky-500/50 ${
+                              isSepia
+                                ? 'text-[#4D3D2B]'
+                                : 'text-neutral-700 dark:text-neutral-300'
+                            }`}
+                          >
+                            {h.note}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Action strip */}
+              <div
+                className={`px-3.5 py-2.5 border-t ${borderClass} ${subSurfaceClass} flex items-center gap-2 shrink-0`}
               >
-                {tab.icon}
-                <span>{tab.label}</span>
-                {typeof tab.badge === 'number' && tab.badge > 0 && (
+                <button
+                  type="button"
+                  onClick={onExportNotesMarkdown}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 ${
+                    isTouch ? 'min-h-[42px]' : 'py-1.5'
+                  } rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors cursor-pointer`}
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Export (.md)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onCopyNotesMarkdown}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3.5 ${
+                    isTouch ? 'min-h-[42px]' : 'py-1.5'
+                  } rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'bg-[#FDF9F0] hover:bg-[#EFE5CE] border-[#D9C7A3] text-[#2F2418]'
+                      : 'bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
+                  }`}
+                >
+                  <Copy className="w-3.5 h-3.5 shrink-0" />
+                  <span>Copy</span>
+                </button>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'outline' && (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {outlineSource && (
+                <div
+                  className={`px-3.5 py-2 border-b ${borderClass} flex items-center justify-between shrink-0`}
+                >
                   <span
-                    className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none ${
-                      active
-                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                        : isSepia
-                          ? 'bg-[#E3D4B6] text-[#5B4935]'
-                          : 'bg-slate-300/60 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200'
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${
+                      outlineSource === 'pdf-outline'
+                        ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                     }`}
                   >
-                    {tab.badge}
+                    {outlineSource === 'pdf-outline'
+                      ? 'PDF Outline'
+                      : 'Detected Headings'}
                   </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Tab Content */}
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {activeTab === 'notes' && (
-          <>
-            {/* Optional filter when > 4 highlights */}
-            {docHighlights.length > 4 && (
-              <div className={`px-3.5 py-2 border-b ${borderClass} shrink-0`}>
-                <div className="relative">
-                  <Search
-                    className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${mutedTextClass}`}
-                  />
-                  <input
-                    type="text"
-                    value={notesFilter}
-                    onChange={(e) => setNotesFilter(e.target.value)}
-                    placeholder="Filter highlights or notes…"
-                    aria-label="Filter highlights or notes"
-                    className={`w-full pl-8 pr-7 py-1.5 rounded-lg border text-xs outline-none transition-colors ${inputClass}`}
-                  />
-                  {notesFilter && (
-                    <button
-                      type="button"
-                      onClick={() => setNotesFilter('')}
-                      aria-label="Clear filter"
-                      className={`p-0.5 rounded absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer ${mutedTextClass} hover:opacity-80`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
+                  <span className={`text-[10px] font-mono ${mutedTextClass}`}>
+                    {outlineItems.length}{' '}
+                    {outlineItems.length === 1 ? 'section' : 'sections'}
+                  </span>
                 </div>
-              </div>
-            )}
-
-            {/* Highlights list */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5">
-              {docHighlights.length === 0 ? (
-                <div className="py-10 px-4 text-center space-y-2">
-                  <FileText
-                    className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
-                  />
-                  <p className="text-xs font-semibold">No highlights yet</p>
-                  <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
-                    Select text in the PDF to create yellow underlines and add
-                    margin notes.
-                  </p>
-                </div>
-              ) : filteredHighlights.length === 0 ? (
-                <div className="py-8 text-center space-y-1">
-                  <p className="text-xs font-medium">No matching notes</p>
-                  <p className={`text-[11px] ${mutedTextClass}`}>
-                    Try a different search term.
-                  </p>
-                </div>
-              ) : (
-                filteredHighlights.map((h) => {
-                  const isEditing = editingHighlightId === h.id;
-                  const cleanQuote = h.selectedText
-                    .replace(/\s+/g, ' ')
-                    .trim();
-                  return (
-                    <div
-                      key={h.id}
-                      className={`rounded-xl border p-2.5 space-y-2 transition-colors ${cardClass}`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onJumpToPage(h.pageNumber, h.paragraphId)
-                          }
-                          className="text-left flex-1 min-w-0 cursor-pointer group"
-                        >
-                          <div className="flex items-center gap-1.5 mb-1">
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-400/25 text-amber-900 dark:text-amber-200">
-                              p. {h.pageNumber}
-                            </span>
-                          </div>
-                          <p className="text-xs leading-relaxed line-clamp-4">
-                            <span
-                              className={
-                                isSepia
-                                  ? 'underline decoration-amber-600/80 decoration-2 underline-offset-2'
-                                  : 'underline decoration-amber-400 decoration-2 underline-offset-2'
-                              }
-                            >
-                              {cleanQuote}
-                            </span>
-                          </p>
-                        </button>
-
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            aria-label="Edit note"
-                            title="Edit note"
-                            onClick={() => {
-                              setEditingHighlightId(h.id);
-                              setEditingNoteDraft(h.note ?? '');
-                            }}
-                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                              isSepia
-                                ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
-                                : 'text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'
-                            }`}
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Delete highlight"
-                            title="Delete highlight"
-                            onClick={() => void onDeleteHighlight(h.id)}
-                            className="p-1.5 rounded-lg text-neutral-500 hover:text-rose-600 dark:text-neutral-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {isEditing ? (
-                        <div className="space-y-2 pt-1">
-                          <textarea
-                            value={editingNoteDraft}
-                            onChange={(e) =>
-                              setEditingNoteDraft(e.target.value)
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setEditingHighlightId(null);
-                                setEditingNoteDraft('');
-                              }
-                            }}
-                            rows={3}
-                            autoFocus
-                            placeholder="Write a margin note…"
-                            aria-label="Margin note"
-                            className={`w-full px-2.5 py-1.5 rounded-lg border text-xs outline-none resize-y ${inputClass}`}
-                          />
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingHighlightId(null);
-                                setEditingNoteDraft('');
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
-                                isSepia
-                                  ? 'text-[#6B5740] hover:bg-[#EFE5CE]'
-                                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-neutral-800'
-                              }`}
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingNoteId === h.id}
-                              onClick={() => void handleSaveHighlightNote(h.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60 transition-colors"
-                            >
-                              <Check className="w-3 h-3" />
-                              <span>Save</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : h.note?.trim() ? (
-                        <p
-                          className={`text-[11px] leading-relaxed pl-2 border-l-2 border-sky-500/50 ${
-                            isSepia
-                              ? 'text-[#4D3D2B]'
-                              : 'text-neutral-700 dark:text-neutral-300'
-                          }`}
-                        >
-                          {h.note}
-                        </p>
-                      ) : null}
-                    </div>
-                  );
-                })
               )}
-            </div>
 
-            {/* Action strip */}
-            <div
-              className={`px-3.5 py-2.5 border-t ${borderClass} ${subSurfaceClass} flex items-center gap-2 shrink-0`}
-            >
-              <button
-                type="button"
-                onClick={onExportNotesMarkdown}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>Export (.md)</span>
-              </button>
-              <button
-                type="button"
-                onClick={onCopyNotesMarkdown}
-                className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
-                  isSepia
-                    ? 'bg-[#FDF9F0] hover:bg-[#EFE5CE] border-[#D9C7A3] text-[#2F2418]'
-                    : 'bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
-                }`}
-              >
-                <Copy className="w-3.5 h-3.5 shrink-0" />
-                <span>Copy</span>
-              </button>
-            </div>
-          </>
-        )}
-
-        {activeTab === 'outline' && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {outlineSource && (
-              <div
-                className={`px-3.5 py-2 border-b ${borderClass} flex items-center justify-between shrink-0`}
-              >
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${
-                    outlineSource === 'pdf-outline'
-                      ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
-                      : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                  }`}
-                >
-                  {outlineSource === 'pdf-outline'
-                    ? 'PDF Outline'
-                    : 'Detected Headings'}
-                </span>
-                <span className={`text-[10px] font-mono ${mutedTextClass}`}>
-                  {outlineItems.length}{' '}
-                  {outlineItems.length === 1 ? 'section' : 'sections'}
-                </span>
-              </div>
-            )}
-
-            <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 space-y-0.5">
-              {outlineLoading || outlineLoadedKey !== outlineCacheKey ? (
-                <div
-                  className="py-10 flex flex-col items-center justify-center gap-2"
-                  aria-busy="true"
-                >
-                  <Loader2 className="w-5 h-5 animate-spin text-sky-600 dark:text-sky-400" />
-                  <p className={`text-xs ${mutedTextClass}`}>
-                    Loading document outline…
-                  </p>
-                </div>
-              ) : outlineItems.length === 0 ? (
-                <div className="py-10 px-4 text-center space-y-2">
-                  <ListTree
-                    className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
-                  />
-                  <p className="text-xs font-semibold">No outline found</p>
-                  <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
-                    This document doesn&apos;t include an embedded table of
-                    contents or detected section headings.
-                  </p>
-                </div>
-              ) : (
-                outlineItems.map((item) => {
-                  const isActive = item.id === activeOutlineId;
-                  const indentPx = Math.min(Math.max(item.level, 0), 4) * 14;
-                  return (
-                    <button
-                      key={item.id}
-                      ref={isActive ? activeOutlineRef : undefined}
-                      type="button"
-                      onClick={() =>
-                        onJumpToPage(item.pageNumber, item.paragraphId)
-                      }
-                      style={{ paddingLeft: `${10 + indentPx}px` }}
-                      className={`w-full pr-2.5 py-2 rounded-xl flex items-start justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
-                        isActive
-                          ? isSepia
-                            ? 'bg-[#EFE5CE] text-[#2F2418] font-semibold'
-                            : 'bg-sky-500/12 dark:bg-sky-400/15 text-sky-900 dark:text-sky-200 font-semibold'
-                          : isSepia
-                            ? 'text-[#3A2E21] hover:bg-[#F5ECDA]'
-                            : 'text-neutral-800 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-900'
-                      }`}
-                    >
-                      <span className="leading-snug break-words min-w-0 flex-1">
-                        {item.title}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono shrink-0 mt-0.5 ${
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2.5 py-2.5 space-y-0.5">
+                {outlineLoading || outlineLoadedKey !== outlineCacheKey ? (
+                  <div
+                    className="py-10 flex flex-col items-center justify-center gap-2"
+                    aria-busy="true"
+                  >
+                    <Loader2 className="w-5 h-5 animate-spin text-sky-600 dark:text-sky-400" />
+                    <p className={`text-xs ${mutedTextClass}`}>
+                      Loading document outline…
+                    </p>
+                  </div>
+                ) : outlineItems.length === 0 ? (
+                  <div className="py-10 px-4 text-center space-y-2">
+                    <ListTree
+                      className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
+                    />
+                    <p className="text-xs font-semibold">No outline found</p>
+                    <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
+                      This document doesn&apos;t include an embedded table of
+                      contents or detected section headings.
+                    </p>
+                  </div>
+                ) : (
+                  outlineItems.map((item) => {
+                    const isActive = item.id === activeOutlineId;
+                    const indentPx = Math.min(Math.max(item.level, 0), 4) * 14;
+                    return (
+                      <button
+                        key={item.id}
+                        ref={isActive ? activeOutlineRef : undefined}
+                        type="button"
+                        onClick={() =>
+                          onJumpToPage(item.pageNumber, item.paragraphId)
+                        }
+                        style={{ paddingLeft: `${10 + indentPx}px` }}
+                        className={`w-full pr-2.5 ${
+                          isTouch ? 'min-h-[42px] py-2.5' : 'py-2'
+                        } rounded-xl flex items-start justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
                           isActive
-                            ? 'text-sky-700 dark:text-sky-300'
-                            : mutedTextClass
+                            ? isSepia
+                              ? 'bg-[#EFE5CE] text-[#2F2418] font-semibold'
+                              : 'bg-sky-500/12 dark:bg-sky-400/15 text-sky-900 dark:text-sky-200 font-semibold'
+                            : isSepia
+                              ? 'text-[#3A2E21] hover:bg-[#F5ECDA]'
+                              : 'text-neutral-800 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-900'
                         }`}
                       >
-                        p. {item.pageNumber}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'bookmarks' && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* 1-tap toggle for current page */}
-            <div className={`px-3.5 py-3 border-b ${borderClass} shrink-0`}>
-              <button
-                type="button"
-                onClick={onToggleBookmarkCurrentPage}
-                className={`w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                  isCurrentPageBookmarked
-                    ? 'bg-amber-500/18 hover:bg-amber-500/25 text-amber-900 dark:text-amber-200 border border-amber-500/35'
-                    : 'bg-sky-600 hover:bg-sky-700 text-white'
-                }`}
-              >
-                <Bookmark
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    isCurrentPageBookmarked ? 'fill-current' : ''
-                  }`}
-                />
-                <span>
-                  {isCurrentPageBookmarked
-                    ? `Bookmarked Page ${currentPageNumber} — Remove`
-                    : `Bookmark Page ${currentPageNumber}`}
-                </span>
-              </button>
-            </div>
-
-            {/* Bookmarks list */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2">
-              {docBookmarks.length === 0 ? (
-                <div className="py-10 px-4 text-center space-y-2">
-                  <Bookmark
-                    className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
-                  />
-                  <p className="text-xs font-semibold">No bookmarks yet</p>
-                  <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
-                    Save your spot on important pages to jump back in one tap.
-                  </p>
-                </div>
-              ) : (
-                docBookmarks.map((b) => {
-                  const isEditing = editingBookmarkId === b.id;
-                  const isCurrent = b.pageNumber === currentPageNumber;
-                  const displayTitle =
-                    b.label?.trim() ||
-                    b.snippet?.trim() ||
-                    `Page ${b.pageNumber}`;
-
-                  return (
-                    <div
-                      key={b.id}
-                      className={`rounded-xl border p-2.5 space-y-2 transition-colors ${cardClass} ${
-                        isCurrent
-                          ? isSepia
-                            ? 'ring-1 ring-amber-600/40'
-                            : 'ring-1 ring-sky-500/40'
-                          : ''
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onJumpToPage(b.pageNumber)}
-                          className="flex-1 min-w-0 text-left cursor-pointer space-y-1"
+                        <span className="leading-snug break-words min-w-0 flex-1">
+                          {item.title}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono shrink-0 mt-0.5 ${
+                            isActive
+                              ? 'text-sky-700 dark:text-sky-300'
+                              : mutedTextClass
+                          }`}
                         >
-                          <div className="flex items-center gap-1.5">
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-800 dark:text-sky-300">
-                              p. {b.pageNumber}
-                            </span>
-                            {isCurrent && (
-                              <span
-                                className={`text-[10px] font-medium ${mutedTextClass}`}
-                              >
-                                Current
+                          p. {item.pageNumber}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'bookmarks' && (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {/* 1-tap toggle for current page */}
+              <div className={`px-3.5 py-3 border-b ${borderClass} shrink-0`}>
+                <button
+                  type="button"
+                  onClick={onToggleBookmarkCurrentPage}
+                  className={`w-full inline-flex items-center justify-center gap-2 px-3 ${
+                    isTouch ? 'min-h-[44px]' : 'py-2'
+                  } rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    isCurrentPageBookmarked
+                      ? 'bg-amber-500/18 hover:bg-amber-500/25 text-amber-900 dark:text-amber-200 border border-amber-500/35'
+                      : 'bg-sky-600 hover:bg-sky-700 text-white'
+                  }`}
+                >
+                  <Bookmark
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isCurrentPageBookmarked ? 'fill-current' : ''
+                    }`}
+                  />
+                  <span>
+                    {isCurrentPageBookmarked
+                      ? `Bookmarked Page ${currentPageNumber} — Remove`
+                      : `Bookmark Page ${currentPageNumber}`}
+                  </span>
+                </button>
+              </div>
+
+              {/* Bookmarks list */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-2">
+                {docBookmarks.length === 0 ? (
+                  <div className="py-10 px-4 text-center space-y-2">
+                    <Bookmark
+                      className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
+                    />
+                    <p className="text-xs font-semibold">No bookmarks yet</p>
+                    <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
+                      Save your spot on important pages to jump back in one tap.
+                    </p>
+                  </div>
+                ) : (
+                  docBookmarks.map((b) => {
+                    const isEditing = editingBookmarkId === b.id;
+                    const isCurrent = b.pageNumber === currentPageNumber;
+                    const displayTitle =
+                      b.label?.trim() ||
+                      b.snippet?.trim() ||
+                      `Page ${b.pageNumber}`;
+
+                    return (
+                      <div
+                        key={b.id}
+                        className={`rounded-xl border p-2.5 space-y-2 transition-colors ${cardClass} ${
+                          isCurrent
+                            ? isSepia
+                              ? 'ring-1 ring-amber-600/40'
+                              : 'ring-1 ring-sky-500/40'
+                            : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onJumpToPage(b.pageNumber)}
+                            className="flex-1 min-w-0 text-left cursor-pointer space-y-1"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-800 dark:text-sky-300">
+                                p. {b.pageNumber}
                               </span>
-                            )}
-                          </div>
-                          <p className="text-xs leading-snug break-words line-clamp-2">
-                            {displayTitle}
-                          </p>
-                        </button>
-
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            aria-label="Edit bookmark label"
-                            title="Edit label"
-                            onClick={() => {
-                              setEditingBookmarkId(b.id);
-                              setEditingBookmarkDraft(b.label ?? '');
-                            }}
-                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                              isSepia
-                                ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
-                                : 'text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'
-                            }`}
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
+                              {isCurrent && (
+                                <span
+                                  className={`text-[10px] font-medium ${mutedTextClass}`}
+                                >
+                                  Current
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs leading-snug break-words line-clamp-2">
+                              {displayTitle}
+                            </p>
                           </button>
-                          <button
-                            type="button"
-                            aria-label="Delete bookmark"
-                            title="Delete bookmark"
-                            onClick={() => onDeleteBookmark(b.id)}
-                            className="p-1.5 rounded-lg text-neutral-500 hover:text-rose-600 dark:text-neutral-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
 
-                      {isEditing && (
-                        <div className="space-y-2 pt-1">
-                          <input
-                            type="text"
-                            value={editingBookmarkDraft}
-                            onChange={(e) =>
-                              setEditingBookmarkDraft(e.target.value)
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setEditingBookmarkId(null);
-                                setEditingBookmarkDraft('');
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleSaveBookmarkLabel(b.id);
-                              }
-                            }}
-                            autoFocus
-                            placeholder="Custom bookmark label…"
-                            aria-label="Bookmark label"
-                            className={`w-full px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
-                          />
-                          <div className="flex items-center justify-end gap-1.5">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
+                              aria-label="Edit bookmark label"
+                              title="Edit label"
                               onClick={() => {
-                                setEditingBookmarkId(null);
-                                setEditingBookmarkDraft('');
+                                setEditingBookmarkId(b.id);
+                                setEditingBookmarkDraft(b.label ?? '');
                               }}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                              className={`${smallIconBtnCls} rounded-lg transition-colors cursor-pointer ${
                                 isSepia
-                                  ? 'text-[#6B5740] hover:bg-[#EFE5CE]'
-                                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-neutral-800'
+                                  ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
+                                  : 'text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'
                               }`}
                             >
-                              Cancel
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleSaveBookmarkLabel(b.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                              aria-label="Delete bookmark"
+                              title="Delete bookmark"
+                              onClick={() => onDeleteBookmark(b.id)}
+                              className={`${smallIconBtnCls} rounded-lg text-neutral-500 hover:text-rose-600 dark:text-neutral-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer`}
                             >
-                              <Check className="w-3 h-3" />
-                              <span>Save</span>
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
+
+                        {isEditing && (
+                          <div className="space-y-2 pt-1">
+                            <input
+                              type="text"
+                              value={editingBookmarkDraft}
+                              onChange={(e) =>
+                                setEditingBookmarkDraft(e.target.value)
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setEditingBookmarkId(null);
+                                  setEditingBookmarkDraft('');
+                                } else if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveBookmarkLabel(b.id);
+                                }
+                              }}
+                              autoFocus
+                              placeholder="Custom bookmark label…"
+                              aria-label="Bookmark label"
+                              className={`w-full px-2.5 py-1.5 rounded-lg border ${
+                                isTouch ? 'text-base sm:text-xs min-h-[40px]' : 'text-xs'
+                              } outline-none ${inputClass}`}
+                            />
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingBookmarkId(null);
+                                  setEditingBookmarkDraft('');
+                                }}
+                                className={`px-3 ${
+                                  isTouch ? 'min-h-[38px] text-xs' : 'py-1 text-[11px]'
+                                } rounded-lg font-medium cursor-pointer transition-colors ${
+                                  isSepia
+                                    ? 'text-[#6B5740] hover:bg-[#EFE5CE]'
+                                    : 'text-neutral-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveBookmarkLabel(b.id)}
+                                className={`inline-flex items-center gap-1 px-3 ${
+                                  isTouch ? 'min-h-[38px] text-xs' : 'py-1 text-[11px]'
+                                } rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer transition-colors`}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Save</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
-    </aside>
+          )}
+        </div>
+      </aside>
+    </>
   );
 };

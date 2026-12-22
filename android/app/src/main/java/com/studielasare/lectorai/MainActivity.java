@@ -112,6 +112,7 @@ public class MainActivity extends BridgeActivity {
                 (imeVisible ? Math.max(0, bars.bottom - ime.bottom) : bars.bottom) / density
             );
             lastInsetLeftPx = Math.round(bars.left / density);
+            lastImeBottomPx = imeVisible ? Math.max(0, Math.round(ime.bottom / density)) : 0;
 
             injectSafeAreaCssVars();
             return insets;
@@ -135,6 +136,8 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private int lastImeBottomPx = 0;
+
     private void injectSafeAreaCssVars() {
         if (getBridge() == null) {
             return;
@@ -146,11 +149,13 @@ public class MainActivity extends BridgeActivity {
                 "r.style.setProperty('--lector-sar','%dpx');" +
                 "r.style.setProperty('--lector-sab','%dpx');" +
                 "r.style.setProperty('--lector-sal','%dpx');" +
+                "r.style.setProperty('--lector-ime','%dpx');" +
                 "})();",
             lastInsetTopPx,
             lastInsetRightPx,
             lastInsetBottomPx,
-            lastInsetLeftPx
+            lastInsetLeftPx,
+            lastImeBottomPx
         );
         getBridge().executeOnMainThread(() -> {
             WebView webView = getBridge() != null ? getBridge().getWebView() : null;

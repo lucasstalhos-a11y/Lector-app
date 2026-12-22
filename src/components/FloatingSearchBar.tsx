@@ -345,10 +345,13 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
   if (!isOpen) return null;
 
   const activeResult = results.length > 0 ? results[safeIndex] : null;
+  const isNarrowMobile = env.isPhone || env.width < 640;
 
   const topOffsetPx =
-    env.layout.headerHeightPx + (env.layout.isCompactLandscape ? 12 : 20);
-  const touchBtnCls = env.layout.isTouchFriendly ? 'p-2' : 'p-1';
+    env.layout.headerHeightPx + (env.layout.isCompactLandscape ? 12 : 18);
+  const touchBtnCls = env.layout.isTouchFriendly
+    ? 'min-w-[40px] min-h-[40px] inline-flex items-center justify-center'
+    : 'p-1 inline-flex items-center justify-center';
 
   const cardSurfaceCls = isSepia
     ? 'bg-[#FDF9F0]/95 border border-[#E4D5B7] text-[#2F2418] shadow-xl backdrop-blur-md'
@@ -383,7 +386,11 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
       <div
         className={`pointer-events-auto w-full max-w-md rounded-2xl overflow-hidden ${cardSurfaceCls}`}
       >
-        <div className="flex items-center gap-1.5 sm:gap-2 px-3 py-2">
+        <div
+          className={`flex items-center ${
+            isNarrowMobile ? 'gap-1.5 px-3 py-1.5' : 'gap-2 px-3 py-2'
+          }`}
+        >
           <Search
             className={`w-4 h-4 shrink-0 ${
               isSepia ? 'text-[#8C5E2A]' : 'text-sky-600 dark:text-sky-400'
@@ -393,7 +400,11 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
           <div className="flex-1 min-w-0 flex items-center gap-1">
             <input
               ref={inputRef}
-              type="text"
+              type="search"
+              inputMode="search"
+              enterKeyHint="search"
+              autoCapitalize="none"
+              autoCorrect="off"
               aria-label={
                 effectiveSearchAll
                   ? 'Find word or phrase across all PDFs'
@@ -404,14 +415,14 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
               onKeyDown={handleKeyDown}
               placeholder={
                 effectiveSearchAll
-                  ? env.isPhone
-                    ? 'Search all PDFs…'
-                    : 'Search all PDFs…'
-                  : env.isPhone
+                  ? 'Search all PDFs…'
+                  : isNarrowMobile
                     ? 'Find word in PDF…'
                     : 'Find word in PDF (Enter / ↓ next, ↑ previous)…'
               }
-              className={`flex-1 min-w-0 bg-transparent text-sm sm:text-xs font-medium focus:outline-none ${
+              className={`flex-1 min-w-0 bg-transparent ${
+                isNarrowMobile ? 'text-base py-1' : 'text-sm sm:text-xs'
+              } font-medium focus:outline-none ${
                 isSepia
                   ? 'text-[#2F2418] placeholder-[#8A765D]'
                   : 'text-neutral-900 dark:text-white placeholder-neutral-500 dark:placeholder-neutral-400'
@@ -424,25 +435,31 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                 onClick={handleClearQuery}
                 aria-label="Clear search query"
                 title="Clear"
-                className={`p-0.5 rounded-full shrink-0 transition-colors cursor-pointer ${
+                className={`${
+                  env.layout.isTouchFriendly
+                    ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center'
+                    : 'p-0.5'
+                } rounded-full shrink-0 transition-colors cursor-pointer ${
                   isSepia
                     ? 'text-[#7A664E] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
                     : 'text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-100 hover:bg-slate-900/[0.08] dark:hover:bg-white/12'
                 }`}
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             )}
           </div>
 
-          {canSearchAllDocs && (
+          {!isNarrowMobile && canSearchAllDocs && (
             <button
               type="button"
               aria-pressed={effectiveSearchAll}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setSearchAllDocs((v) => !v)}
               title="Toggle searching across all PDFs"
-              className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors cursor-pointer ${
+              className={`shrink-0 px-2.5 ${
+                env.layout.isTouchFriendly ? 'min-h-[34px] text-[11px]' : 'py-0.5 text-[10px]'
+              } rounded-full font-semibold border transition-colors cursor-pointer ${
                 effectiveSearchAll
                   ? isSepia
                     ? 'bg-[#8C5E2A] border-[#8C5E2A] text-[#FDF9F0]'
@@ -456,7 +473,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
             </button>
           )}
 
-          {debouncedQuery.length >= 1 && (
+          {!isNarrowMobile && debouncedQuery.length >= 1 && (
             <div
               aria-live="polite"
               className={`flex items-center gap-1.5 shrink-0 text-[11px] font-mono-num pl-1.5 border-l ${dividerBorderCls} ${mutedTextCls}`}
@@ -474,7 +491,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                   </span>
                   {activeResult && (
                     <span
-                      className={`hidden sm:inline text-[10px] px-1.5 py-0.5 rounded ${
+                      className={`text-[10px] px-1.5 py-0.5 rounded ${
                         isSepia
                           ? 'bg-[#EFE5CE] text-[#4B3B2A]'
                           : 'bg-slate-900/[0.06] dark:bg-white/10 text-neutral-700 dark:text-neutral-300'
@@ -492,45 +509,142 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              disabled={results.length === 0}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handlePrev}
-              aria-label="Previous word match"
-              title="Previous match (Shift + Enter or ↑)"
-              className={`${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
-            >
-              <ChevronUp className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              disabled={results.length === 0}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleNext}
-              aria-label="Next word match"
-              title="Next match (Enter or ↓)"
-              className={`${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
-            >
-              <ChevronDown className="w-4 h-4" />
-            </button>
-          </div>
+          {!isNarrowMobile && (
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                disabled={results.length === 0}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handlePrev}
+                aria-label="Previous word match"
+                title="Previous match (Shift + Enter or ↑)"
+                className={`${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={results.length === 0}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleNext}
+                aria-label="Next word match"
+                title="Next match (Enter or ↓)"
+                className={`${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
             onClick={onClose}
             aria-label="Close search"
             title="Close search (Esc)"
-            className={`${touchBtnCls} rounded-lg transition-colors cursor-pointer shrink-0 ${hoverBtnCls}`}
+            className={`${
+              isNarrowMobile || env.layout.isTouchFriendly
+                ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
+                : touchBtnCls
+            } rounded-xl transition-colors cursor-pointer shrink-0 ${hoverBtnCls}`}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Dedicated spacious mobile controls row (All PDFs toggle, match count + page, Prev/Next) */}
+        {isNarrowMobile && (canSearchAllDocs || debouncedQuery.length >= 1) && (
+          <div
+            className={`flex items-center justify-between gap-2 px-3 py-1.5 border-t ${dividerBorderCls}`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {canSearchAllDocs && (
+                <button
+                  type="button"
+                  aria-pressed={effectiveSearchAll}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setSearchAllDocs((v) => !v)}
+                  title="Toggle searching across all PDFs"
+                  className={`shrink-0 px-3 min-h-[36px] rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                    effectiveSearchAll
+                      ? isSepia
+                        ? 'bg-[#8C5E2A] border-[#8C5E2A] text-[#FDF9F0]'
+                        : 'bg-sky-600 border-sky-600 text-white'
+                      : isSepia
+                        ? 'bg-[#F5ECD8] border-[#DFCFAF] text-[#5C4A36]'
+                        : 'bg-slate-900/[0.05] dark:bg-white/10 border-slate-900/12 dark:border-white/15 text-neutral-700 dark:text-neutral-200'
+                  }`}
+                >
+                  All PDFs
+                </button>
+              )}
+
+              {debouncedQuery.length >= 1 && (
+                <div
+                  aria-live="polite"
+                  className={`flex items-center gap-1.5 min-w-0 text-xs font-mono-num ${mutedTextCls}`}
+                >
+                  {results.length > 0 ? (
+                    <>
+                      <span
+                        className={`font-semibold ${
+                          isSepia
+                            ? 'text-[#7A4E1E]'
+                            : 'text-sky-700 dark:text-sky-300'
+                        }`}
+                      >
+                        {safeIndex + 1}/{results.length}
+                      </span>
+                      {activeResult && (
+                        <span
+                          className={`text-[11px] px-1.5 py-0.5 rounded ${
+                            isSepia
+                              ? 'bg-[#EFE5CE] text-[#4B3B2A]'
+                              : 'bg-slate-900/[0.06] dark:bg-white/10 text-neutral-700 dark:text-neutral-300'
+                          }`}
+                        >
+                          p.{activeResult.pageNumber}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-rose-600 dark:text-rose-400 font-medium">
+                      0 matches
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={results.length === 0}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handlePrev}
+                aria-label="Previous word match"
+                className={`min-w-[42px] min-h-[38px] inline-flex items-center justify-center rounded-xl disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={results.length === 0}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleNext}
+                aria-label="Next word match"
+                className={`min-w-[42px] min-h-[38px] inline-flex items-center justify-center rounded-xl disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {showSnippetStrip && activeResult && (
           <div
-            className={`px-3 py-1.5 border-t text-[11px] truncate ${dividerBorderCls} ${
+            className={`px-3 py-1.5 border-t text-[11px] ${
+              isNarrowMobile ? 'line-clamp-2' : 'truncate'
+            } ${dividerBorderCls} ${
               isSepia
                 ? 'bg-[#F5ECD8]/80 text-[#4B3B2A]'
                 : 'bg-slate-900/[0.03] dark:bg-white/[0.05] text-neutral-700 dark:text-neutral-200'
@@ -552,7 +666,11 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
           <div
             role="listbox"
             aria-label="Search results across all PDFs"
-            className={`max-h-[42vh] overflow-y-auto border-t divide-y ${dividerBorderCls} ${
+            style={{
+              maxHeight:
+                'min(42dvh, calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 9.5rem))',
+            }}
+            className={`overflow-y-auto overscroll-contain border-t divide-y ${dividerBorderCls} ${
               isSepia ? 'divide-[#E4D5B7]/70' : 'divide-slate-900/10 dark:divide-white/10'
             }`}
           >

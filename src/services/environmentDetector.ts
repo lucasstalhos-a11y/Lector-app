@@ -28,6 +28,8 @@ export interface EnvironmentSignals {
   capacitorPlatform?: string;
   isDesktopApp?: boolean;
   isStandalonePwa?: boolean;
+  isKeyboardOpen?: boolean;
+  keyboardInsetPx?: number;
 }
 
 export interface EnvironmentLayoutMetrics {
@@ -65,6 +67,8 @@ export interface AppEnvironment {
   isDesktop: boolean;
   isPortrait: boolean;
   isLandscape: boolean;
+  isKeyboardOpen: boolean;
+  keyboardInsetPx: number;
   layout: EnvironmentLayoutMetrics;
 }
 
@@ -104,13 +108,33 @@ export function classifyOrientation(
 ): ScreenOrientation {
   const w = Math.max(1, signals.width);
   const h = Math.max(1, signals.height);
+  const oType = (signals.orientationType || '').toLowerCase();
+
+  // When a virtual keyboard is open on Android/iOS, innerHeight shrinks artificially;
+  // trust hardware screen orientation so a portrait phone doesn't flip to compact-landscape.
+  if (signals.isKeyboardOpen) {
+    if (oType.startsWith('portrait')) return 'portrait';
+    if (oType.startsWith('landscape')) return 'landscape';
+    if (
+      typeof signals.orientationAngle === 'number' &&
+      (signals.orientationAngle === 0 || Math.abs(signals.orientationAngle) === 180)
+    ) {
+      return 'portrait';
+    }
+    if (
+      typeof signals.screenWidth === 'number' &&
+      typeof signals.screenHeight === 'number' &&
+      Math.abs(signals.screenWidth - signals.screenHeight) >= 24
+    ) {
+      return signals.screenWidth > signals.screenHeight ? 'landscape' : 'portrait';
+    }
+  }
 
   // Live viewport aspect ratio is the ground truth for split-screen & resized windows
   if (Math.abs(w - h) >= 24) {
     return w > h ? 'landscape' : 'portrait';
   }
 
-  const oType = (signals.orientationType || '').toLowerCase();
   if (oType.startsWith('landscape')) return 'landscape';
   if (oType.startsWith('portrait')) return 'portrait';
 
@@ -244,10 +268,10 @@ export function computeLayoutMetrics(params: {
     readerHorizontalPaddingPx = 8;
     reflowFontBasePx = 13;
   } else if (chromeMode === 'phone') {
-    headerHeightPx = 42;
-    footerHeightPx = 46;
-    readerTopPaddingPx = 56;
-    readerBottomPaddingPx = 70;
+    headerHeightPx = 44;
+    footerHeightPx = 48;
+    readerTopPaddingPx = 62;
+    readerBottomPaddingPx = 74;
     readerHorizontalPaddingPx = 6;
     reflowFontBasePx = 13.5;
   } else if (chromeMode === 'tablet') {
@@ -361,6 +385,8 @@ export function detectEnvironmentFromSignals(
   const orientation = classifyOrientation(signals);
   const inputMode = classifyInputMode(signals);
   const device = classifyDeviceType(signals);
+  const keyboardInsetPx = Math.max(0, Math.round(signals.keyboardInsetPx || 0));
+  const isKeyboardOpen = Boolean(signals.isKeyboardOpen || keyboardInsetPx > 0);
   const layout = computeLayoutMetrics({
     device,
     orientation,
@@ -386,6 +412,8 @@ export function detectEnvironmentFromSignals(
     isDesktop: device === 'desktop',
     isPortrait: orientation === 'portrait',
     isLandscape: orientation === 'landscape',
+    isKeyboardOpen,
+    keyboardInsetPx,
     layout,
   };
 }

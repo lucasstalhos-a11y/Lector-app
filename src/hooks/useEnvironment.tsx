@@ -68,6 +68,43 @@ export function readBrowserEnvironmentSignals(): EnvironmentSignals {
     Boolean(nav.standalone);
 
   const screenOrientation = window.screen?.orientation;
+  const coarsePointer = safeMatchMedia('(pointer: coarse)');
+  const finePointer = safeMatchMedia('(pointer: fine)');
+  const canHover = safeMatchMedia('(hover: hover)');
+  const maxTouchPoints = nav.maxTouchPoints || 0;
+  const hasTouchLikeInput = coarsePointer || (!canHover && maxTouchPoints > 0);
+
+  let nativeImePx = 0;
+  if (typeof document !== 'undefined') {
+    const rawIme = document.documentElement.style.getPropertyValue('--lector-ime');
+    const parsedIme = parseFloat(rawIme || '0');
+    if (Number.isFinite(parsedIme) && parsedIme > 0) {
+      nativeImePx = Math.round(parsedIme);
+    }
+  }
+
+  let visualKbInsetPx = 0;
+  if (window.visualViewport && hasTouchLikeInput) {
+    const diff = Math.round(height - window.visualViewport.height - window.visualViewport.offsetTop);
+    if (diff > 120) {
+      visualKbInsetPx = diff;
+    }
+  }
+
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const isEditableFocused = Boolean(
+    hasTouchLikeInput &&
+      activeEl instanceof HTMLElement &&
+      (activeEl.tagName === 'TEXTAREA' ||
+        (activeEl.tagName === 'INPUT' &&
+          !['range', 'checkbox', 'radio', 'button', 'submit', 'file'].includes(
+            (activeEl as HTMLInputElement).type
+          )) ||
+        activeEl.isContentEditable)
+  );
+
+  const keyboardInsetPx = Math.max(nativeImePx, visualKbInsetPx);
+  const isKeyboardOpen = keyboardInsetPx > 0 || isEditableFocused;
 
   return {
     width,
@@ -75,12 +112,12 @@ export function readBrowserEnvironmentSignals(): EnvironmentSignals {
     screenWidth: window.screen?.width,
     screenHeight: window.screen?.height,
     dpr: window.devicePixelRatio || 1,
-    coarsePointer: safeMatchMedia('(pointer: coarse)'),
-    finePointer: safeMatchMedia('(pointer: fine)'),
+    coarsePointer,
+    finePointer,
     anyCoarsePointer: safeMatchMedia('(any-pointer: coarse)'),
     anyFinePointer: safeMatchMedia('(any-pointer: fine)'),
-    canHover: safeMatchMedia('(hover: hover)'),
-    maxTouchPoints: nav.maxTouchPoints || 0,
+    canHover,
+    maxTouchPoints,
     orientationType: screenOrientation?.type ?? null,
     orientationAngle:
       typeof screenOrientation?.angle === 'number'
@@ -91,6 +128,8 @@ export function readBrowserEnvironmentSignals(): EnvironmentSignals {
     capacitorPlatform,
     isDesktopApp: isDesktopAppShell(),
     isStandalonePwa,
+    isKeyboardOpen,
+    keyboardInsetPx,
   };
 }
 
@@ -105,6 +144,7 @@ function applyEnvironmentToDocument(env: AppEnvironment): void {
   root.dataset.compactLandscape = env.layout.isCompactLandscape
     ? 'true'
     : 'false';
+  root.dataset.keyboardOpen = env.isKeyboardOpen ? 'true' : 'false';
 
   root.style.setProperty('--env-vw', `${env.width}px`);
   root.style.setProperty('--env-vh', `${env.height}px`);
@@ -115,6 +155,7 @@ function applyEnvironmentToDocument(env: AppEnvironment): void {
     `${env.layout.minTouchTargetPx}px`
   );
   root.style.setProperty('--env-ui-scale', String(env.layout.uiScale));
+  root.style.setProperty('--env-kb-inset', `${env.keyboardInsetPx}px`);
 }
 
 function areEnvironmentsEqual(a: AppEnvironment, b: AppEnvironment): boolean {
@@ -126,6 +167,8 @@ function areEnvironmentsEqual(a: AppEnvironment, b: AppEnvironment): boolean {
     a.width === b.width &&
     a.height === b.height &&
     a.dpr === b.dpr &&
+    a.isKeyboardOpen === b.isKeyboardOpen &&
+    Math.abs(a.keyboardInsetPx - b.keyboardInsetPx) < 16 &&
     a.layout.chromeMode === b.layout.chromeMode &&
     a.layout.portraitPageBaseWidthPx === b.layout.portraitPageBaseWidthPx &&
     a.layout.landscapePageBaseWidthPx === b.layout.landscapePageBaseWidthPx
@@ -188,12 +231,21 @@ export const EnvironmentProvider: React.FC<{ children: React.ReactNode }> = ({
       }, 360);
     };
 
+    const handleFocusChange = () => {
+      scheduleRefresh();
+      setTimeout(refresh, 80);
+    };
+
     refresh();
 
     window.addEventListener('resize', scheduleRefresh, { passive: true });
     window.addEventListener('orientationchange', handleOrientationChange, {
       passive: true,
     });
+    window.visualViewport?.addEventListener('resize', scheduleRefresh);
+    window.visualViewport?.addEventListener('scroll', scheduleRefresh);
+    document.addEventListener('focusin', handleFocusChange, true);
+    document.addEventListener('focusout', handleFocusChange, true);
 
     const screenOrientation = window.screen?.orientation;
     screenOrientation?.addEventListener?.('change', handleOrientationChange);
@@ -224,6 +276,10 @@ export const EnvironmentProvider: React.FC<{ children: React.ReactNode }> = ({
       if (orientationSettlerB !== null) clearTimeout(orientationSettlerB);
       window.removeEventListener('resize', scheduleRefresh);
       window.removeEventListener('orientationchange', handleOrientationChange);
+      window.visualViewport?.removeEventListener('resize', scheduleRefresh);
+      window.visualViewport?.removeEventListener('scroll', scheduleRefresh);
+      document.removeEventListener('focusin', handleFocusChange, true);
+      document.removeEventListener('focusout', handleFocusChange, true);
       screenOrientation?.removeEventListener?.(
         'change',
         handleOrientationChange

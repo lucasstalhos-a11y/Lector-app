@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { Check, Copy, Download, Share2, X } from 'lucide-react';
 import type { ReaderTheme } from '../types/study';
 import { triggerDirectFileDownload } from '../services/localExport';
+import { useEnvironment } from '../hooks/useEnvironment';
 
 export interface ExportFallbackPayload {
   title: string;
@@ -24,6 +25,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
   onClose,
   onShowToast,
 }) => {
+  const env = useEnvironment();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -42,6 +44,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
   if (!payload) return null;
 
   const isSepia = readerTheme === 'sepia';
+  const touchBtnH = env.layout.isTouchFriendly ? 'min-h-[40px]' : '';
 
   const handleCopyAll = async () => {
     let copied = false;
@@ -103,7 +106,11 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
       />
 
       <div
-        className={`relative z-10 w-full max-w-lg max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans ${
+        style={{
+          maxHeight:
+            'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 2rem)',
+        }}
+        className={`relative z-10 w-full max-w-lg flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans ${
           isSepia
             ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
             : 'bg-white dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 text-black dark:text-white'
@@ -140,7 +147,11 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
             onClick={onClose}
             aria-label="Close export modal"
             title="Close (Esc)"
-            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            className={`${
+              env.layout.isTouchFriendly
+                ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
+                : 'p-1.5'
+            } rounded-xl transition-colors cursor-pointer shrink-0 ${
               isSepia
                 ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
                 : 'text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'
@@ -151,7 +162,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-4 flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto">
+        <div className="p-4 flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto overscroll-contain">
           <div
             role="status"
             className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs border ${
@@ -177,8 +188,14 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
             readOnly
             value={payload.content}
             aria-label="Exported content"
-            onFocus={(e) => e.currentTarget.select()}
-            className={`w-full min-h-[200px] flex-1 p-3 rounded-xl border text-xs font-mono leading-relaxed resize-y outline-none ${
+            onFocus={(e) => {
+              if (!env.layout.isTouchFriendly) {
+                e.currentTarget.select();
+              }
+            }}
+            className={`w-full min-h-[110px] sm:min-h-[200px] flex-1 p-3 rounded-xl border text-xs font-mono leading-relaxed ${
+              env.layout.isTouchFriendly ? 'resize-none' : 'resize-y'
+            } outline-none ${
               isSepia
                 ? 'bg-[#F8F1E2] border-[#D9C7A3] text-[#2F2418]'
                 : 'bg-slate-50 dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 text-neutral-900 dark:text-neutral-100'
@@ -197,7 +214,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
           <button
             type="button"
             onClick={() => void handleCopyAll()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+            className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 ${touchBtnH} rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors cursor-pointer`}
           >
             <Copy className="w-3.5 h-3.5 shrink-0" />
             <span>Copy All</span>
@@ -206,7 +223,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
           <button
             type="button"
             onClick={handleTryDownload}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 ${touchBtnH} rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
               isSepia
                 ? 'bg-[#FDF9F0] hover:bg-[#EFE5CE] border-[#D9C7A3] text-[#2F2418]'
                 : 'bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
@@ -219,7 +236,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 ${touchBtnH} rounded-xl text-xs font-medium transition-colors cursor-pointer ${
               isSepia
                 ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
                 : 'text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-neutral-800'

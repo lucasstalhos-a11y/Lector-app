@@ -4563,3 +4563,166 @@ test('Hover Pointer Helpers: allows mouse/pen/legacy pointers, rejects touch, an
   assert.equal(shouldKeepHoverForSameWord(null, null), false);
 });
 
+test('Environment Detector: keeps portrait phone classification when virtual keyboard shrinks viewport height', () => {
+  const portraitWithKeyboard = detectEnvironmentFromSignals({
+    width: 390,
+    height: 330,
+    dpr: 3,
+    coarsePointer: true,
+    finePointer: false,
+    canHover: false,
+    maxTouchPoints: 5,
+    orientationType: 'portrait-primary',
+    isKeyboardOpen: true,
+    keyboardInsetPx: 320,
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36',
+  });
+
+  assert.equal(portraitWithKeyboard.device, 'phone');
+  assert.equal(portraitWithKeyboard.orientation, 'portrait');
+  assert.equal(portraitWithKeyboard.layout.isCompactLandscape, false);
+  assert.equal(portraitWithKeyboard.layout.chromeMode, 'phone');
+  assert.equal(portraitWithKeyboard.isKeyboardOpen, true);
+  assert.equal(portraitWithKeyboard.keyboardInsetPx, 320);
+});
+
+test('Mobile Reader Utils: popover bounds clamping, page scrubbing, tap immersion, and sheet swipe thresholds', async () => {
+  const {
+    computePopoverBounds,
+    computeScrubTargetPage,
+    shouldToggleImmersiveOnTap,
+    shouldDismissSheetSwipe,
+  } = await import('../src/services/mobileReaderUtils.ts');
+
+  // 1. Popover near top edge flips below and clamps horizontally inside safe margins
+  const nearTop = computePopoverBounds({
+    anchorRect: { top: 48, left: 4, bottom: 72, right: 64 },
+    viewportWidth: 360,
+    viewportHeight: 780,
+    popWidth: 260,
+    estimatedPopHeight: 170,
+    safeTopPx: 24,
+    safeBottomPx: 20,
+    safeLeftPx: 8,
+    safeRightPx: 8,
+    headerClearancePx: 54,
+    footerClearancePx: 64,
+    isFocusDimmed: false,
+  });
+  assert.equal(nearTop.useAboveTransform, false);
+  assert.ok(nearTop.left >= 20, 'Respects left safe area + 12px margin');
+  assert.ok(nearTop.top >= 78, 'Respects safeTop + headerClearancePx');
+
+  // 2. Popover respects reduced visualViewport height when soft keyboard is visible
+  const withKeyboard = computePopoverBounds({
+    anchorRect: { top: 310, left: 140, bottom: 334, right: 240 },
+    viewportWidth: 390,
+    viewportHeight: 844,
+    visualViewportHeight: 440,
+    popWidth: 260,
+    estimatedPopHeight: 160,
+    safeTopPx: 24,
+    safeBottomPx: 0,
+    safeLeftPx: 0,
+    safeRightPx: 0,
+    headerClearancePx: 54,
+    footerClearancePx: 24,
+    isFocusDimmed: false,
+  });
+  assert.equal(withKeyboard.useAboveTransform, true);
+  assert.ok(withKeyboard.top <= 416);
+
+  // 3. Scrub fraction clamps cleanly between 1 and pageCount
+  assert.equal(computeScrubTargetPage(-0.2, 20), 1);
+  assert.equal(computeScrubTargetPage(0, 20), 1);
+  assert.equal(computeScrubTargetPage(0.5, 11), 6);
+  assert.equal(computeScrubTargetPage(1.4, 20), 20);
+  assert.equal(computeScrubTargetPage(Number.NaN, 12), 1);
+  assert.equal(computeScrubTargetPage(0.5, 1), 1);
+
+  // 4. Tap-to-toggle immersive chrome guards
+  assert.equal(
+    shouldToggleImmersiveOnTap({
+      touchCount: 1,
+      deltaX: 2,
+      deltaY: -3,
+      elapsedMs: 110,
+      nowMs: 2000,
+      lastPinchEndMs: 1000,
+      lastSelectionMs: 1000,
+      hasActiveSelection: false,
+      isInteractiveTarget: false,
+      hasOpenReaderOverlay: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldToggleImmersiveOnTap({
+      touchCount: 1,
+      deltaX: 2,
+      deltaY: 2,
+      elapsedMs: 110,
+      nowMs: 2000,
+      lastPinchEndMs: 1900,
+      lastSelectionMs: 1000,
+      hasActiveSelection: false,
+      isInteractiveTarget: false,
+      hasOpenReaderOverlay: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldToggleImmersiveOnTap({
+      touchCount: 1,
+      deltaX: 22,
+      deltaY: 2,
+      elapsedMs: 110,
+      nowMs: 2000,
+      lastPinchEndMs: 1000,
+      lastSelectionMs: 1000,
+      hasActiveSelection: false,
+      isInteractiveTarget: false,
+      hasOpenReaderOverlay: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldToggleImmersiveOnTap({
+      touchCount: 1,
+      deltaX: 1,
+      deltaY: 1,
+      elapsedMs: 110,
+      nowMs: 2000,
+      lastPinchEndMs: 1000,
+      lastSelectionMs: 1000,
+      hasActiveSelection: true,
+      isInteractiveTarget: false,
+      hasOpenReaderOverlay: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldToggleImmersiveOnTap({
+      touchCount: 1,
+      deltaX: 1,
+      deltaY: 1,
+      elapsedMs: 110,
+      nowMs: 2000,
+      lastPinchEndMs: 1000,
+      lastSelectionMs: 1000,
+      hasActiveSelection: false,
+      isInteractiveTarget: true,
+      hasOpenReaderOverlay: false,
+    }),
+    false
+  );
+
+  // 5. Sheet swipe-to-dismiss thresholds
+  assert.equal(shouldDismissSheetSwipe(-20, 1.0), false);
+  assert.equal(shouldDismissSheetSwipe(40, 0.1), false);
+  assert.equal(shouldDismissSheetSwipe(72, 0.05), true);
+  assert.equal(shouldDismissSheetSwipe(36, 0.55), true);
+});
+
+

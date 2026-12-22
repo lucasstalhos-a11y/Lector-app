@@ -16,6 +16,7 @@ import {
   resolveWordExplanation,
 } from '../services/wordLookup';
 import { useEnvironment } from '../hooks/useEnvironment';
+import { shouldDismissSheetSwipe } from '../services/mobileReaderUtils';
 
 export interface WordDefinitionTarget {
   word: string;
@@ -331,7 +332,14 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [lookupNotice, setLookupNotice] = useState<string | null>(null);
+  const [sheetDragY, setSheetDragY] = useState<number>(0);
+  const sheetSwipeRef = useRef<{ startY: number; startTime: number } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setSheetDragY(0);
+    sheetSwipeRef.current = null;
+  }, [target]);
 
   const loadExplanation = async (
     currentTarget: WordDefinitionTarget,
@@ -556,8 +564,9 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   ];
 
   const isCompactLandscape = env.layout.isCompactLandscape;
-  const bottomClearancePx = env.layout.footerHeightPx + (isCompactLandscape ? 14 : 24);
-  const topClearancePx = env.layout.headerHeightPx + (isCompactLandscape ? 14 : 22);
+  const isPhoneBottomSheet = !shouldDockInline && env.isPhone && !isCompactLandscape;
+  const bottomClearancePx = env.layout.footerHeightPx + (isCompactLandscape ? 12 : 16);
+  const topClearancePx = env.layout.headerHeightPx + (isCompactLandscape ? 12 : 20);
 
   const resolvedRightPx =
     typeof anchorRightPx === 'number' && Number.isFinite(anchorRightPx)
@@ -565,12 +574,12 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       : 16;
 
   const asidePositionClass = shouldDockInline
-    ? 'static z-auto w-[370px] 2xl:w-[410px] shrink-0 sticky self-start rounded-xl shadow-lg'
+    ? 'static z-auto w-[370px] 2xl:w-[410px] shrink-0 sticky self-start rounded-xl shadow-lg lector-sidebar-enter'
     : isCompactLandscape
-      ? 'fixed z-40 w-[330px] max-w-[54vw] rounded-2xl shadow-2xl'
-      : env.isPhone
-        ? 'fixed inset-x-3 z-40 rounded-2xl shadow-2xl'
-        : 'fixed z-40 w-[370px] 2xl:w-[410px] max-w-[calc(100vw-2rem)] rounded-xl shadow-lg';
+      ? 'fixed z-[55] w-[360px] max-w-[60vw] rounded-2xl shadow-2xl lector-sidebar-enter'
+      : isPhoneBottomSheet
+        ? 'fixed inset-x-2.5 z-[55] rounded-t-3xl rounded-b-2xl shadow-2xl lector-sheet-enter'
+        : 'fixed z-[55] w-[370px] 2xl:w-[410px] max-w-[calc(100vw-2rem)] rounded-xl shadow-lg lector-sidebar-enter';
 
   const asideInlineStyle: React.CSSProperties = shouldDockInline
     ? {
@@ -583,10 +592,12 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
           right: 'calc(var(--sar) + 0.75rem)',
           maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
         }
-      : env.isPhone
+      : isPhoneBottomSheet
         ? {
             bottom: `calc(var(--sab) + ${bottomClearancePx}px)`,
             maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
+            transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
+            transition: sheetSwipeRef.current ? 'none' : 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
           }
         : {
             top: `calc(var(--sat) + ${topClearancePx}px)`,
@@ -600,272 +611,351 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
     ? 'bg-[#FDF9F0] text-[#2F2418] border-[#E4D5B7]'
     : 'bg-white dark:bg-black text-black dark:text-white border-neutral-200 dark:border-neutral-800';
 
+  const handleSheetTouchStart = (e: React.TouchEvent) => {
+    if (!isPhoneBottomSheet || isHoverPreview || e.touches.length !== 1) return;
+    sheetSwipeRef.current = {
+      startY: e.touches[0].clientY,
+      startTime: Date.now(),
+    };
+  };
+
+  const handleSheetTouchMove = (e: React.TouchEvent) => {
+    if (!sheetSwipeRef.current || e.touches.length !== 1) return;
+    const dy = Math.max(0, e.touches[0].clientY - sheetSwipeRef.current.startY);
+    setSheetDragY(dy);
+  };
+
+  const handleSheetTouchEnd = (e: React.TouchEvent) => {
+    const start = sheetSwipeRef.current;
+    sheetSwipeRef.current = null;
+    if (!start) return;
+    const endY = e.changedTouches[0]?.clientY ?? start.startY;
+    const dy = Math.max(0, endY - start.startY);
+    const dt = Math.max(1, Date.now() - start.startTime);
+    if (shouldDismissSheetSwipe(dy, dy / dt)) {
+      setSheetDragY(0);
+      onClose();
+      return;
+    }
+    setSheetDragY(0);
+  };
+
   return (
-    <aside
-      aria-label={labels.asideAria}
-      data-hover-preview={isHoverPreview ? 'true' : undefined}
-      style={asideInlineStyle}
-      className={`${asidePositionClass} ${sidebarThemeClass} ${
-        isHoverPreview ? 'pointer-events-none select-none' : ''
-      } flex flex-col border overflow-hidden font-sans lector-sidebar-enter`}
-    >
-      {/* Clean, understated word header */}
-      <div
-        className={`${
-          isCompactLandscape ? 'px-3.5 pt-2.5 pb-2' : 'px-5 pt-4 pb-3.5'
-        } border-b ${
-          isSepia
-            ? 'border-[#E8DBC0]'
-            : 'border-neutral-100 dark:border-neutral-800/80'
-        } shrink-0`}
+    <>
+      {isPhoneBottomSheet && !isHoverPreview && (
+        <div
+          aria-hidden="true"
+          onClick={onClose}
+          className="fixed inset-0 z-[54] bg-neutral-900/25 cursor-pointer"
+        />
+      )}
+      <aside
+        aria-label={labels.asideAria}
+        data-hover-preview={isHoverPreview ? 'true' : undefined}
+        style={asideInlineStyle}
+        className={`${asidePositionClass} ${sidebarThemeClass} ${
+          isHoverPreview ? 'pointer-events-none select-none' : ''
+        } flex flex-col border overflow-hidden font-sans`}
       >
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="min-w-0">
-            <h3
-              className={`font-display ${
-                isCompactLandscape ? 'text-base' : 'text-xl'
-              } font-bold tracking-tight ${
-                isSepia ? 'text-[#2F2418]' : 'text-black dark:text-white'
-              } leading-tight break-words`}
-            >
-              {cleanWord}
-            </h3>
-            <p
-              className={`text-xs ${
-                isSepia
-                  ? 'text-[#6B5740]'
-                  : 'text-neutral-500 dark:text-neutral-400'
-              } mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5`}
-            >
-              <span>{displayPos}</span>
-              {displayLemma.toLowerCase() !== cleanWord.toLowerCase() && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {labels.baseLabel}
-                    <span
-                      className={`${
-                        isSepia
-                          ? 'text-[#2F2418]'
-                          : 'text-neutral-700 dark:text-neutral-300'
-                      } font-medium`}
-                    >
-                      {displayLemma}
-                    </span>
-                  </span>
-                </>
-              )}
-              {explanation?.translationEquivalent && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-sky-700 dark:text-sky-400 font-medium">
-                    {labels.transPrefix}
-                    {explanation.translationEquivalent}
-                  </span>
-                </>
-              )}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
+        {/* Top swipe drag handle on phone bottom sheet */}
+        {isPhoneBottomSheet && !isHoverPreview && (
+          <div
+            onTouchStart={handleSheetTouchStart}
+            onTouchMove={handleSheetTouchMove}
+            onTouchEnd={handleSheetTouchEnd}
+            onTouchCancel={() => {
+              sheetSwipeRef.current = null;
+              setSheetDragY(0);
+            }}
+            className="flex justify-center pt-2 pb-0.5 shrink-0 touch-none cursor-grab active:cursor-grabbing"
+          >
             <div
-              role="group"
-              aria-label={labels.switchAria}
-              title={labels.switchAria}
-              className={`inline-flex items-center rounded-lg p-0.5 text-[10px] font-semibold ${
-                isSepia
-                  ? 'bg-[#EFE5CE]'
-                  : 'bg-neutral-100 dark:bg-neutral-900'
-              }`}
-            >
-              {langOptions.map((opt) => (
-                <button
-                  key={opt.code}
-                  type="button"
-                  aria-pressed={displayLang === opt.code}
-                  aria-label={opt.aria}
-                  onClick={() => void loadExplanation(target, opt.code)}
-                  className={`${
-                    env.layout.isTouchFriendly ? 'px-2 py-1' : 'px-1.5 py-0.5'
-                  } rounded-md cursor-pointer transition-colors ${
-                    displayLang === opt.code
-                      ? isSepia
-                        ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
-                        : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
-                      : isSepia
-                        ? 'text-[#6B5740] hover:text-[#2F2418]'
-                        : 'text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={labels.closeLabel}
-              title={labels.closeTitle}
-              className={`${
-                env.layout.isTouchFriendly ? 'p-2' : 'p-1'
-              } rounded-lg cursor-pointer transition-colors ${
-                isSepia
-                  ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
-                  : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
-              }`}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Definition-first body */}
-      <div
-        className={`${
-          isCompactLandscape ? 'px-3.5 py-3 space-y-3' : 'px-5 py-4 space-y-5'
-        } flex-1 min-h-0 overflow-y-auto`}
-      >
-        {isLoading || !explanation ? (
-          <div className="space-y-4 py-1" aria-busy="true" aria-live="polite">
-            <span className="sr-only">{labels.fetching}</span>
-            <div className="space-y-2 animate-pulse">
-              <div
-                className={`h-3.5 w-full rounded ${
-                  isSepia
-                    ? 'bg-[#E8DBC0]'
-                    : 'bg-neutral-200/70 dark:bg-neutral-800'
-                }`}
-              />
-              <div
-                className={`h-3.5 w-11/12 rounded ${
-                  isSepia
-                    ? 'bg-[#E8DBC0]'
-                    : 'bg-neutral-200/70 dark:bg-neutral-800'
-                }`}
-              />
-              <div
-                className={`h-3.5 w-2/3 rounded ${
-                  isSepia
-                    ? 'bg-[#E8DBC0]'
-                    : 'bg-neutral-200/70 dark:bg-neutral-800'
-                }`}
-              />
-            </div>
-            <div
-              className={`h-3 w-1/2 rounded animate-pulse ${
-                isSepia
-                  ? 'bg-[#EFE5CE]'
-                  : 'bg-neutral-200/50 dark:bg-neutral-800/70'
+              className={`w-10 h-1 rounded-full ${
+                isSepia ? 'bg-[#C9B38A]' : 'bg-neutral-300 dark:bg-neutral-700'
               }`}
             />
-            <div
-              className={`pt-3 border-t ${
-                isSepia
-                  ? 'border-[#E8DBC0]'
-                  : 'border-neutral-100 dark:border-neutral-800/80'
-              }`}
-            >
+          </div>
+        )}
+
+        {/* Clean, understated word header */}
+        <div
+          onTouchStart={isPhoneBottomSheet && !isHoverPreview ? handleSheetTouchStart : undefined}
+          onTouchMove={isPhoneBottomSheet && !isHoverPreview ? handleSheetTouchMove : undefined}
+          onTouchEnd={isPhoneBottomSheet && !isHoverPreview ? handleSheetTouchEnd : undefined}
+          className={`${
+            isCompactLandscape
+              ? 'px-3.5 pt-2.5 pb-2'
+              : isPhoneBottomSheet
+                ? 'px-4 pt-2 pb-3'
+                : 'px-5 pt-4 pb-3.5'
+          } border-b ${
+            isSepia
+              ? 'border-[#E8DBC0]'
+              : 'border-neutral-100 dark:border-neutral-800/80'
+          } shrink-0`}
+        >
+          <div
+            className={`flex items-start justify-between gap-2 ${
+              isCompactLandscape ? 'flex-wrap' : ''
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <h3
+                className={`font-display ${
+                  isCompactLandscape ? 'text-base' : 'text-xl'
+                } font-bold tracking-tight ${
+                  isSepia ? 'text-[#2F2418]' : 'text-black dark:text-white'
+                } leading-tight break-words`}
+              >
+                {cleanWord}
+              </h3>
+              <p
+                className={`text-xs ${
+                  isSepia
+                    ? 'text-[#6B5740]'
+                    : 'text-neutral-500 dark:text-neutral-400'
+                } mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5`}
+              >
+                <span>{displayPos}</span>
+                {displayLemma.toLowerCase() !== cleanWord.toLowerCase() && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {labels.baseLabel}
+                      <span
+                        className={`${
+                          isSepia
+                            ? 'text-[#2F2418]'
+                            : 'text-neutral-700 dark:text-neutral-300'
+                        } font-medium`}
+                      >
+                        {displayLemma}
+                      </span>
+                    </span>
+                  </>
+                )}
+                {explanation?.translationEquivalent && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-sky-700 dark:text-sky-400 font-medium">
+                      {labels.transPrefix}
+                      {explanation.translationEquivalent}
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
               <div
-                className={`h-8 w-full rounded-xl animate-pulse ${
+                role="group"
+                aria-label={labels.switchAria}
+                title={labels.switchAria}
+                className={`inline-flex items-center rounded-xl p-0.5 text-[11px] font-semibold ${
                   isSepia
                     ? 'bg-[#EFE5CE]'
                     : 'bg-neutral-100 dark:bg-neutral-900'
                 }`}
-              />
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* Primary Definition */}
-            <div className="space-y-3">
-              {lookupNotice && (
-                <p
-                  role="status"
-                  className="text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5"
-                >
-                  {lookupNotice}
-                </p>
-              )}
-
-              <p
-                className={`text-[17px] leading-[1.55] font-medium tracking-[-0.01em] ${
-                  isSepia ? 'text-[#2F2418]' : 'text-black dark:text-white'
-                }`}
               >
-                {explanation.meaning}
-              </p>
-
-              {explanation.synonyms.length > 0 && (
-                <p
-                  className={`text-xs leading-relaxed ${
-                    isSepia
-                      ? 'text-[#6B5740]'
-                      : 'text-neutral-500 dark:text-neutral-400'
-                  }`}
-                >
-                  <span
-                    className={`font-medium mr-1.5 ${
-                      isSepia
-                        ? 'text-[#2F2418]'
-                        : 'text-neutral-700 dark:text-neutral-300'
+                {langOptions.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    aria-pressed={displayLang === opt.code}
+                    aria-label={opt.aria}
+                    onClick={() => void loadExplanation(target, opt.code)}
+                    className={`${
+                      env.layout.isTouchFriendly
+                        ? 'px-2.5 min-h-[34px] inline-flex items-center justify-center'
+                        : 'px-1.5 py-0.5 text-[10px]'
+                    } rounded-lg cursor-pointer transition-colors ${
+                      displayLang === opt.code
+                        ? isSepia
+                          ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
+                          : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
+                        : isSepia
+                          ? 'text-[#6B5740] hover:text-[#2F2418]'
+                          : 'text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white'
                     }`}
                   >
-                    {labels.similar}
-                  </span>
-                  {explanation.synonyms.join(' · ')}
-                </p>
-              )}
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
 
-              {explanation.sourceUrl && (
-                <p
-                  className={`text-[11px] ${
-                    isSepia
-                      ? 'text-[#6B5740]'
-                      : 'text-neutral-400 dark:text-neutral-500'
-                  }`}
-                >
-                  <a
-                    href={explanation.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-sky-600 dark:hover:text-sky-400 underline underline-offset-2 transition-colors"
-                  >
-                    {explanation.sourceName
-                      ? `Google · ${explanation.sourceName}`
-                      : 'Verified via Google'}
-                  </a>
-                </p>
-              )}
-            </div>
-
-            {/* Spela upp härifrån-knapp */}
-            <div
-              className={`pt-3 border-t ${
-                isSepia
-                  ? 'border-[#E8DBC0]'
-                  : 'border-neutral-100 dark:border-neutral-800/80'
-              }`}
-            >
               <button
                 type="button"
-                onClick={() =>
-                  onPlayFromWord(target.paragraphId, target.wordIdx)
-                }
-                className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                onClick={onClose}
+                aria-label={labels.closeLabel}
+                title={labels.closeTitle}
+                className={`${
+                  env.layout.isTouchFriendly
+                    ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
+                    : 'p-1'
+                } rounded-xl cursor-pointer transition-colors ${
                   isSepia
-                    ? 'bg-[#EFE5CE] hover:bg-[#E5D7B8] text-[#2F2418]'
-                    : 'bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100'
+                    ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
+                    : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
                 }`}
               >
-                <Play className="w-3.5 h-3.5 fill-current text-sky-600 dark:text-sky-400 shrink-0" />
-                <span className="truncate">{labels.playFrom}</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </>
-        )}
-      </div>
-    </aside>
+          </div>
+        </div>
+
+        {/* Definition-first body */}
+        <div
+          className={`${
+            isCompactLandscape
+              ? 'px-3.5 py-3 space-y-3'
+              : isPhoneBottomSheet
+                ? 'px-4 py-3.5 space-y-4'
+                : 'px-5 py-4 space-y-5'
+          } flex-1 min-h-0 overflow-y-auto overscroll-contain`}
+        >
+          {isLoading || !explanation ? (
+            <div className="space-y-4 py-1" aria-busy="true" aria-live="polite">
+              <span className="sr-only">{labels.fetching}</span>
+              <div className="space-y-2 animate-pulse">
+                <div
+                  className={`h-3.5 w-full rounded ${
+                    isSepia
+                      ? 'bg-[#E8DBC0]'
+                      : 'bg-neutral-200/70 dark:bg-neutral-800'
+                  }`}
+                />
+                <div
+                  className={`h-3.5 w-11/12 rounded ${
+                    isSepia
+                      ? 'bg-[#E8DBC0]'
+                      : 'bg-neutral-200/70 dark:bg-neutral-800'
+                  }`}
+                />
+                <div
+                  className={`h-3.5 w-2/3 rounded ${
+                    isSepia
+                      ? 'bg-[#E8DBC0]'
+                      : 'bg-neutral-200/70 dark:bg-neutral-800'
+                  }`}
+                />
+              </div>
+              <div
+                className={`h-3 w-1/2 rounded animate-pulse ${
+                  isSepia
+                    ? 'bg-[#EFE5CE]'
+                    : 'bg-neutral-200/50 dark:bg-neutral-800/70'
+                }`}
+              />
+              <div
+                className={`pt-3 border-t ${
+                  isSepia
+                    ? 'border-[#E8DBC0]'
+                    : 'border-neutral-100 dark:border-neutral-800/80'
+                }`}
+              >
+                <div
+                  className={`h-10 w-full rounded-xl animate-pulse ${
+                    isSepia
+                      ? 'bg-[#EFE5CE]'
+                      : 'bg-neutral-100 dark:bg-neutral-900'
+                  }`}
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Primary Definition */}
+              <div className="space-y-3">
+                {lookupNotice && (
+                  <p
+                    role="status"
+                    className="text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5"
+                  >
+                    {lookupNotice}
+                  </p>
+                )}
+
+                <p
+                  className={`text-[17px] leading-[1.55] font-medium tracking-[-0.01em] ${
+                    isSepia ? 'text-[#2F2418]' : 'text-black dark:text-white'
+                  }`}
+                >
+                  {explanation.meaning}
+                </p>
+
+                {explanation.synonyms.length > 0 && (
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      isSepia
+                        ? 'text-[#6B5740]'
+                        : 'text-neutral-500 dark:text-neutral-400'
+                    }`}
+                  >
+                    <span
+                      className={`font-medium mr-1.5 ${
+                        isSepia
+                          ? 'text-[#2F2418]'
+                          : 'text-neutral-700 dark:text-neutral-300'
+                      }`}
+                    >
+                      {labels.similar}
+                    </span>
+                    {explanation.synonyms.join(' · ')}
+                  </p>
+                )}
+
+                {explanation.sourceUrl && (
+                  <p
+                    className={`text-[11px] ${
+                      isSepia
+                        ? 'text-[#6B5740]'
+                        : 'text-neutral-400 dark:text-neutral-500'
+                    }`}
+                  >
+                    <a
+                      href={explanation.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center py-1 hover:text-sky-600 dark:hover:text-sky-400 underline underline-offset-2 transition-colors"
+                    >
+                      {explanation.sourceName
+                        ? `Google · ${explanation.sourceName}`
+                        : 'Verified via Google'}
+                    </a>
+                  </p>
+                )}
+              </div>
+
+              {/* Spela upp härifrån-knapp */}
+              <div
+                className={`pt-3 border-t ${
+                  isSepia
+                    ? 'border-[#E8DBC0]'
+                    : 'border-neutral-100 dark:border-neutral-800/80'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPlayFromWord(target.paragraphId, target.wordIdx)
+                  }
+                  className={`w-full inline-flex items-center justify-center gap-2 px-3.5 ${
+                    env.layout.isTouchFriendly ? 'min-h-[44px]' : 'py-2'
+                  } rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                    isSepia
+                      ? 'bg-[#EFE5CE] hover:bg-[#E5D7B8] text-[#2F2418]'
+                      : 'bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100'
+                  }`}
+                >
+                  <Play className="w-3.5 h-3.5 fill-current text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span className="truncate">{labels.playFrom}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </aside>
+    </>
   );
 };
