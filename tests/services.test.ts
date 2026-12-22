@@ -3663,3 +3663,585 @@ test('APK Remote Studio Voice Server: wakes up /api/health on start, falls back 
   }
 });
 
+test('Bookmarks Service: toggles sorted bookmarks, updates labels, removes by document, merges, and extracts snippets', async () => {
+  const {
+    extractPageBookmarkSnippet,
+    togglePageBookmark,
+    updateBookmarkLabel,
+    removeBookmarksForDocument,
+    mergeBookmarks,
+  } = await import('../src/services/bookmarks.ts');
+
+  // 1. Toggle add (out of page order -> sorted ascending) and remove
+  const addPage5 = togglePageBookmark([], {
+    documentId: 'doc-a',
+    pageNumber: 5,
+    snippet: '  Oxygen   binding  curve  ',
+  });
+  assert.equal(addPage5.added, true);
+  assert.ok(addPage5.bookmark);
+  assert.equal(addPage5.bookmark.pageNumber, 5);
+  assert.equal(addPage5.bookmark.snippet, 'Oxygen binding curve');
+
+  const addPage2 = togglePageBookmark(addPage5.bookmarks, {
+    documentId: 'doc-a',
+    pageNumber: 2,
+    snippet: 'Introduction',
+  });
+  assert.equal(addPage2.added, true);
+  assert.deepEqual(
+    addPage2.bookmarks.map((b) => b.pageNumber),
+    [2, 5]
+  );
+
+  const removePage5 = togglePageBookmark(addPage2.bookmarks, {
+    documentId: 'doc-a',
+    pageNumber: 5,
+  });
+  assert.equal(removePage5.added, false);
+  assert.equal(removePage5.bookmark, undefined);
+  assert.deepEqual(
+    removePage5.bookmarks.map((b) => b.pageNumber),
+    [2]
+  );
+
+  // 2. Update label (set, trim, clear when blank)
+  const bmId = addPage2.bookmarks[0].id;
+  const labeled = updateBookmarkLabel(addPage2.bookmarks, bmId, '  Exam Key  ');
+  assert.equal(labeled.find((b) => b.id === bmId)?.label, 'Exam Key');
+
+  const cleared = updateBookmarkLabel(labeled, bmId, '   ');
+  assert.equal(cleared.find((b) => b.id === bmId)?.label, undefined);
+
+  // 3. Remove bookmarks for a single document while keeping other documents
+  const withOtherDoc = togglePageBookmark(labeled, {
+    documentId: 'doc-b',
+    pageNumber: 1,
+    snippet: 'Other doc',
+  }).bookmarks;
+  const afterRemoveDocA = removeBookmarksForDocument(withOtherDoc, 'doc-a');
+  assert.equal(afterRemoveDocA.length, 1);
+  assert.equal(afterRemoveDocA[0].documentId, 'doc-b');
+
+  // 4. Merge: incoming wins on non-empty label/snippet, blank does not erase, untouched docs kept
+  const existing = [
+    {
+      id: 'bm-1',
+      documentId: 'doc-a',
+      pageNumber: 3,
+      label: 'Existing label',
+      snippet: 'Existing snippet',
+      createdAt: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      id: 'bm-2',
+      documentId: 'doc-c',
+      pageNumber: 7,
+      label: 'Untouched',
+      createdAt: '2026-12-01T11:00:00.000Z',
+    },
+  ];
+  const incoming = [
+    {
+      id: 'bm-1-new',
+      documentId: 'doc-a',
+      pageNumber: 3,
+      label: 'Updated label',
+      snippet: '',
+      createdAt: '2026-12-02T10:00:00.000Z',
+    },
+    {
+      id: 'bm-3',
+      documentId: 'doc-a',
+      pageNumber: 1,
+      snippet: 'First page',
+      createdAt: '2026-12-02T09:00:00.000Z',
+    },
+  ];
+  const merged = mergeBookmarks(existing, incoming);
+  assert.deepEqual(
+    merged.map((b) => `${b.documentId}:${b.pageNumber}`),
+    ['doc-a:1', 'doc-a:3', 'doc-c:7']
+  );
+  const mergedA3 = merged.find((b) => b.documentId === 'doc-a' && b.pageNumber === 3);
+  assert.equal(mergedA3?.label, 'Updated label');
+  assert.equal(mergedA3?.snippet, 'Existing snippet');
+
+  // 5. Snippet extraction skips page numbers, falls back to title/ocrText, caps at 90 chars
+  assert.equal(extractPageBookmarkSnippet(undefined), '');
+  assert.equal(
+    extractPageBookmarkSnippet({
+      pageNumber: 1,
+      title: 'Fallback Title',
+      paragraphs: [
+        { id: 'pn', text: '1', isPageNumber: true },
+        { id: 'empty', text: '   ' },
+      ],
+    }),
+    'Fallback Title'
+  );
+  assert.equal(
+    extractPageBookmarkSnippet({
+      pageNumber: 2,
+      title: '',
+      paragraphs: [],
+      ocrText: '  Scanned   diagram   text  ',
+    }),
+    'Scanned diagram text'
+  );
+  const longSnippet = extractPageBookmarkSnippet({
+    pageNumber: 3,
+    title: '',
+    paragraphs: [
+      { id: 'p-long', text: 'A'.repeat(120) },
+    ],
+  });
+  assert.equal(longSnippet.length, 90);
+  assert.ok(longSnippet.endsWith('…'));
+});
+
+test('Outline Utils: extracts nested PDF outlines with resilience, caps depth, clamps pages, and falls back to headings', async () => {
+  const { buildHeadingOutline, extractPdfOutline } = await import(
+    '../src/services/outlineUtils.ts'
+  );
+
+  const sampleDoc = {
+    ...INITIAL_DOCUMENTS[0],
+    id: 'doc-outline-test',
+    pageCount: 5,
+    pages: [
+      {
+        pageNumber: 1,
+        title: '',
+        paragraphs: [
+          { id: 'p-num', text: '1', isHeading: true, isPageNumber: true },
+          { id: 'h-1', text: 'Chapter 1: Foundations', isHeading: true },
+          { id: 'b-1', text: 'Body paragraph text.' },
+        ],
+      },
+      {
+        pageNumber: 2,
+        title: '',
+        paragraphs: [
+          { id: 'h-2', text: 'chapter 1: foundations', isHeading: true }, // duplicate title
+          { id: 'h-3', text: 'Methods', isHeading: true },
+        ],
+      },
+    ],
+  };
+
+  // 1. Nested PDF outline with named destination, array ref, bad item, out-of-range page, and depth > 4
+  const nestedOutline = [
+    {
+      title: '1. Overview',
+      dest: 'dest-overview',
+      items: [
+        {
+          title: '1.1 Nested',
+          dest: [{ num: 11 }],
+          items: [
+            {
+              title: '1.1.1 Level 2',
+              dest: [{ num: 12 }],
+              items: [
+                {
+                  title: '1.1.1.1 Level 3',
+                  dest: [{ num: 13 }],
+                  items: [
+                    {
+                      title: '1.1.1.1.1 Too Deep',
+                      dest: [{ num: 14 }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      title: 'Broken Entry',
+      dest: 'dest-throws',
+    },
+    {
+      title: '2. Summary',
+      dest: [{ num: 99 }], // resolves past pageCount -> clamped to 5
+    },
+  ];
+
+  const mockProxy = {
+    async getOutline() {
+      return nestedOutline;
+    },
+    async getDestination(name: string) {
+      if (name === 'dest-overview') return [{ num: 10 }];
+      if (name === 'dest-throws') throw new Error('Corrupt destination');
+      return null;
+    },
+    async getPageIndex(ref: unknown) {
+      const obj = ref as { num?: number };
+      if (obj.num === 10) return 0;
+      if (obj.num === 11) return 1;
+      if (obj.num === 12) return 2;
+      if (obj.num === 13) return 3;
+      if (obj.num === 14) return 4;
+      if (obj.num === 99) return 42;
+      throw new Error('Unknown ref');
+    },
+  };
+
+  const pdfItems = await extractPdfOutline(mockProxy, sampleDoc);
+  assert.deepEqual(
+    pdfItems.map((i) => ({ title: i.title, pageNumber: i.pageNumber, level: i.level, source: i.source })),
+    [
+      { title: '1. Overview', pageNumber: 1, level: 0, source: 'pdf-outline' },
+      { title: '1.1 Nested', pageNumber: 2, level: 1, source: 'pdf-outline' },
+      { title: '1.1.1 Level 2', pageNumber: 3, level: 2, source: 'pdf-outline' },
+      { title: '1.1.1.1 Level 3', pageNumber: 4, level: 3, source: 'pdf-outline' },
+      { title: '2. Summary', pageNumber: 5, level: 0, source: 'pdf-outline' },
+    ]
+  );
+
+  // 2. Fallback to headings when proxy is null, outline is empty, or all destinations fail
+  const expectedHeadings = buildHeadingOutline(sampleDoc);
+  assert.deepEqual(
+    expectedHeadings.map((h) => ({ title: h.title, pageNumber: h.pageNumber, paragraphId: h.paragraphId, level: h.level, source: h.source })),
+    [
+      { title: 'Chapter 1: Foundations', pageNumber: 1, paragraphId: 'h-1', level: 0, source: 'headings' },
+      { title: 'Methods', pageNumber: 2, paragraphId: 'h-3', level: 0, source: 'headings' },
+    ]
+  );
+
+  assert.deepEqual(await extractPdfOutline(null, sampleDoc), expectedHeadings);
+  assert.deepEqual(
+    await extractPdfOutline({ async getOutline() { return []; } }, sampleDoc),
+    expectedHeadings
+  );
+  assert.deepEqual(
+    await extractPdfOutline(
+      {
+        async getOutline() { return [{ title: 'Bad', dest: 'missing' }]; },
+        async getDestination() { throw new Error('boom'); },
+      },
+      sampleDoc
+    ),
+    expectedHeadings
+  );
+});
+
+test('DB validateWorkspaceBundle: stays backwards-compatible with v1 bundles and sanitizes v2 folders/bookmarks', async () => {
+  const { validateWorkspaceBundle } = await import('../src/services/db.ts');
+
+  const baseDoc = {
+    id: 'doc-bundle-1',
+    title: 'Neurobiology',
+    pages: [
+      {
+        pageNumber: 1,
+        title: 'Intro',
+        paragraphs: [{ id: 'p1', text: 'Action potentials propagate rapidly.' }],
+      },
+    ],
+  };
+
+  // 1. Legacy v1 bundle (no folders or bookmarks keys)
+  const v1 = validateWorkspaceBundle({
+    folderName: 'Legacy Backup',
+    exportedAt: '2026-10-01T00:00:00.000Z',
+    version: '1.0.0',
+    documents: [baseDoc],
+    highlights: [],
+    flashcards: [],
+    glossary: [],
+  });
+  assert.equal(v1.documents.length, 1);
+  assert.equal(v1.folders, undefined);
+  assert.equal(v1.bookmarks, undefined);
+
+  // 2. v2 bundle with duplicate/empty folders and mixed valid/invalid bookmarks
+  const v2 = validateWorkspaceBundle({
+    documents: [baseDoc],
+    folders: ['  Anatomy  ', '', 'Anatomy', 'Physiology', 42],
+    bookmarks: [
+      {
+        id: 'bm-valid',
+        documentId: 'doc-bundle-1',
+        pageNumber: 2.9,
+        label: '  Key Diagram  ',
+        snippet: '  Spike  ',
+        createdAt: '2026-12-10T08:00:00.000Z',
+      },
+      {
+        id: '',
+        documentId: 'doc-bundle-1',
+        pageNumber: 1,
+      },
+      {
+        id: 'bm-bad-page',
+        documentId: 'doc-bundle-1',
+        pageNumber: 0,
+      },
+      null,
+    ],
+  });
+  assert.deepEqual(v2.folders, ['Anatomy', 'Physiology']);
+  assert.deepEqual(v2.bookmarks, [
+    {
+      id: 'bm-valid',
+      documentId: 'doc-bundle-1',
+      pageNumber: 2,
+      label: 'Key Diagram',
+      snippet: 'Spike',
+      createdAt: '2026-12-10T08:00:00.000Z',
+    },
+  ]);
+
+  // 3. Rejects invalid bundles
+  assert.throws(() => validateWorkspaceBundle(null));
+  assert.throws(() => validateWorkspaceBundle({ documents: [] }));
+});
+
+test('Local Export: sanitizes filenames, downloads on desktop, cascades mobile share fallbacks, handles AbortError, and serializes workspace JSON', async () => {
+  const {
+    sanitizeExportFilename,
+    exportTextFile,
+    exportWorkspaceJsonString,
+  } = await import('../src/services/localExport.ts');
+
+  // 1. Filename sanitization
+  assert.equal(
+    sanitizeExportFilename('My: Weird/Title?*', '.md'),
+    'My_-Weird_Title__.md'
+  );
+  assert.equal(
+    sanitizeExportFilename('notes.MD', 'md'),
+    'notes.MD'
+  );
+  assert.equal(
+    sanitizeExportFilename('   ', '.json', 'backup'),
+    'backup.json'
+  );
+
+  // 2. JSON string serialization
+  const sampleBundle = {
+    folderName: 'Workspace',
+    exportedAt: '2026-12-22T10:00:00.000Z',
+    version: '1.0.0',
+    documents: [INITIAL_DOCUMENTS[0]],
+    highlights: [],
+    flashcards: [],
+    glossary: [],
+    folders: ['Term 1'],
+    bookmarks: [
+      {
+        id: 'bm-j1',
+        documentId: INITIAL_DOCUMENTS[0].id,
+        pageNumber: 1,
+        label: 'Start',
+        createdAt: '2026-12-22T09:59:00.000Z',
+      },
+    ],
+  };
+  const jsonText = exportWorkspaceJsonString(sampleBundle);
+  assert.deepEqual(JSON.parse(jsonText), sampleBundle);
+
+  // 3. Desktop direct download (mock minimal document & URL safely)
+  const originalDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+
+  try {
+    let clicked = false;
+    let appended = false;
+    let removed = false;
+    const anchor = {
+      href: '',
+      download: '',
+      style: { display: '' },
+      click() {
+        clicked = true;
+      },
+    };
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement(tag: string) {
+          assert.equal(tag, 'a');
+          return anchor;
+        },
+        body: {
+          appendChild(el: unknown) {
+            assert.equal(el, anchor);
+            appended = true;
+          },
+          removeChild(el: unknown) {
+            assert.equal(el, anchor);
+            removed = true;
+          },
+        },
+      },
+    });
+    URL.createObjectURL = () => 'blob:mock-url';
+    URL.revokeObjectURL = () => undefined;
+
+    const dlRes = await exportTextFile({
+      filename: 'Study Notes',
+      content: '# Notes',
+      mimeType: 'text/markdown;charset=utf-8',
+      preferMobileShare: false,
+    });
+    assert.deepEqual(dlRes, { method: 'download', filename: 'Study-Notes.md' });
+    assert.equal(anchor.href, 'blob:mock-url');
+    assert.equal(anchor.download, 'Study-Notes.md');
+    assert.equal(appended, true);
+    assert.equal(clicked, true);
+    assert.equal(removed, true);
+
+    // 4. Mobile Web Share: file share succeeds
+    let shareCalls: Array<Record<string, unknown>> = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        canShare: () => true,
+        share: async (data: Record<string, unknown>) => {
+          shareCalls.push(data);
+        },
+        clipboard: {
+          writeText: async () => undefined,
+        },
+      },
+    });
+    const fileShareRes = await exportTextFile({
+      filename: 'notes',
+      content: '# Hello',
+      mimeType: 'text/markdown;charset=utf-8',
+      title: 'Notes',
+      preferMobileShare: true,
+    });
+    assert.deepEqual(fileShareRes, { method: 'share', filename: 'notes.md' });
+    assert.equal(shareCalls.length, 1);
+    assert.ok(Array.isArray(shareCalls[0].files));
+
+    // 5. Mobile Web Share: AbortError on file share returns 'share' with NO fallback sheet
+    shareCalls = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        canShare: () => true,
+        share: async (data: Record<string, unknown>) => {
+          shareCalls.push(data);
+          const err = new Error('User cancelled');
+          err.name = 'AbortError';
+          throw err;
+        },
+      },
+    });
+    const abortRes = await exportTextFile({
+      filename: 'notes',
+      content: '# Hello',
+      mimeType: 'text/markdown;charset=utf-8',
+      preferMobileShare: true,
+    });
+    assert.deepEqual(abortRes, { method: 'share', filename: 'notes.md' });
+    assert.equal(shareCalls.length, 1);
+
+    // 6. Mobile Web Share: file share fails (non-AbortError) -> falls back to text share
+    shareCalls = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        canShare: () => true,
+        share: async (data: Record<string, unknown>) => {
+          shareCalls.push(data);
+          if (data.files) {
+            throw new Error('File sharing blocked in WebView');
+          }
+        },
+      },
+    });
+    const textShareRes = await exportTextFile({
+      filename: 'notes',
+      content: '# Fallback text',
+      mimeType: 'text/markdown;charset=utf-8',
+      preferMobileShare: true,
+    });
+    assert.deepEqual(textShareRes, { method: 'share', filename: 'notes.md' });
+    assert.equal(shareCalls.length, 2);
+    assert.equal(shareCalls[1].text, '# Fallback text');
+
+    // 7. Mobile Web Share: both fail -> clipboard + fallback sheet
+    let copiedContent = '';
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        canShare: () => false,
+        share: async () => {
+          throw new Error('Share unavailable');
+        },
+        clipboard: {
+          writeText: async (text: string) => {
+            copiedContent = text;
+          },
+        },
+      },
+    });
+    const clipRes = await exportTextFile({
+      filename: 'backup',
+      content: '{"ok":true}',
+      mimeType: 'application/json;charset=utf-8',
+      preferMobileShare: true,
+    });
+    assert.deepEqual(clipRes, {
+      method: 'clipboard',
+      filename: 'backup.json',
+      copiedToClipboard: true,
+      needsFallbackSheet: true,
+    });
+    assert.equal(copiedContent, '{"ok":true}');
+
+    // 8. Mobile Web Share: no share & clipboard throws -> fallback sheet with copiedToClipboard: false
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        clipboard: {
+          writeText: async () => {
+            throw new Error('Permission denied');
+          },
+        },
+      },
+    });
+    const fallbackRes = await exportTextFile({
+      filename: 'backup',
+      content: '{"ok":false}',
+      mimeType: 'application/json;charset=utf-8',
+      preferMobileShare: true,
+    });
+    assert.deepEqual(fallbackRes, {
+      method: 'fallback',
+      filename: 'backup.json',
+      copiedToClipboard: false,
+      needsFallbackSheet: true,
+    });
+  } finally {
+    if (originalDocDesc) {
+      Object.defineProperty(globalThis, 'document', originalDocDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).document;
+    }
+    if (originalNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', originalNavDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  }
+});

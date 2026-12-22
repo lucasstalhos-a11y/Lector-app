@@ -6,6 +6,31 @@
     <title>Lector — Academic PDF Reader</title>
     <meta name="description" content="100% local, free academic PDF and document reader with word-by-word text-to-speech, smart citation skipping, yellow underlining, instant local word definitions, and offline caching." />
     <meta name="theme-color" content="#ffffff" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('studielasare_theme');
+          var root = document.documentElement;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (saved === 'dark') {
+            root.dataset.theme = 'dark';
+            root.classList.add('dark');
+            root.style.backgroundColor = '#000000';
+            if (meta) meta.setAttribute('content', '#000000');
+          } else if (saved === 'sepia') {
+            root.dataset.theme = 'sepia';
+            root.classList.remove('dark');
+            root.style.backgroundColor = '#F4EEDC';
+            if (meta) meta.setAttribute('content', '#F4EEDC');
+          } else {
+            root.dataset.theme = 'light';
+            root.classList.remove('dark');
+            root.style.backgroundColor = '#FFFFFF';
+            if (meta) meta.setAttribute('content', '#FFFFFF');
+          }
+        } catch (_err) {}
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

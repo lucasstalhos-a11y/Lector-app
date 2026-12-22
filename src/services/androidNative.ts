@@ -128,19 +128,60 @@ export function registerAndroidBackButtonHandler(
 }
 
 let activeWakeLock: WakeLockSentinel | null = null;
+let desiredWakeLockActive = false;
+let wakeLockVisibilityRegistered = false;
+
+async function acquireReadingWakeLock(): Promise<void> {
+  if (
+    !desiredWakeLockActive ||
+    activeWakeLock ||
+    typeof navigator === 'undefined' ||
+    !('wakeLock' in navigator)
+  ) {
+    return;
+  }
+  try {
+    const sentinel = await navigator.wakeLock.request('screen');
+    if (!desiredWakeLockActive) {
+      await sentinel.release().catch(() => undefined);
+      return;
+    }
+    activeWakeLock = sentinel;
+    activeWakeLock.addEventListener?.('release', () => {
+      if (activeWakeLock === sentinel) {
+        activeWakeLock = null;
+      }
+    });
+  } catch {
+    // Wake Lock can fail silently if battery saver is active or tab is hidden
+  }
+}
+
+function ensureWakeLockVisibilityListener(): void {
+  if (wakeLockVisibilityRegistered || typeof document === 'undefined') {
+    return;
+  }
+  wakeLockVisibilityRegistered = true;
+  document.addEventListener('visibilitychange', () => {
+    if (
+      document.visibilityState === 'visible' &&
+      desiredWakeLockActive &&
+      !activeWakeLock
+    ) {
+      void acquireReadingWakeLock();
+    }
+  });
+}
 
 export async function setReadingWakeLock(active: boolean): Promise<void> {
+  desiredWakeLockActive = active;
   if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) {
     return;
   }
   try {
     if (active) {
-      if (!activeWakeLock) {
-        activeWakeLock = await navigator.wakeLock.request('screen');
-        activeWakeLock.addEventListener?.('release', () => {
-          activeWakeLock = null;
-        });
-      }
+      ensureWakeLockVisibilityListener();
+      await acquireReadingWakeLock();
     } else if (activeWakeLock) {
       const sentinel = activeWakeLock;
       activeWakeLock = null;

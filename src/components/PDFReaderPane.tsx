@@ -55,7 +55,7 @@ import {
   isCanvasVisuallyBlank,
   runLocalOcrOnPdfPage,
 } from '../services/localOcr';
-import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import {
   WordDefinitionSidebar,
   WordDefinitionTarget,
@@ -96,10 +96,15 @@ import {
 import { useEnvironment } from '../hooks/useEnvironment';
 
 export interface PDFReaderPaneProps {
-  documents: StudyDocument[];
+  documents?: StudyDocument[];
   currentDocument: StudyDocument;
   currentPageNumber: number;
   pageJumpRequest?: { pageNumber: number; seq: number } | null;
+  paragraphJumpRequest?: {
+    pageNumber: number;
+    paragraphId?: string;
+    seq: number;
+  } | null;
   onSelectPage: (pageNumber: number) => void;
   highlights: HighlightAnnotation[];
   onAddHighlight: (
@@ -111,7 +116,7 @@ export interface PDFReaderPaneProps {
     charEnd?: number
   ) => Promise<HighlightAnnotation> | HighlightAnnotation | void;
   onUpdateHighlightNote: (id: string, note?: string) => Promise<void> | void;
-  onDeleteHighlight: (id: string) => void;
+  onDeleteHighlight: (id: string) => Promise<void> | void;
   readerTheme: ReaderTheme;
   activeSearchTarget: ActiveSearchTarget | null;
   zoom: number;
@@ -127,6 +132,7 @@ export interface PDFReaderPaneProps {
     detectedLang?: SupportedDocLang
   ) => void | Promise<void>;
   onShowToast?: (message: string) => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 interface AnchorRect {
@@ -248,7 +254,6 @@ interface PageArticleProps {
   readerTheme: ReaderTheme;
   paperThemeClasses: string;
   pdfProxy: PDFDocumentProxy | null;
-  underlineMode: boolean;
   skipCitations: boolean;
   pageHighlights: HighlightAnnotation[];
   activeUnderlineId: string | null;
@@ -347,7 +352,6 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
     readerTheme,
     paperThemeClasses,
     pdfProxy,
-    underlineMode: _underlineMode,
     skipCitations,
     pageHighlights,
     activeUnderlineId,
@@ -528,8 +532,10 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
         const acquired = await acquirePdfRenderSlot(() => cancelled);
         if (!acquired || cancelled) return;
         const offscreen = document.createElement('canvas');
+        let renderedPdfPage: PDFPageProxy | null = null;
         try {
-          const pdfPage = await pdfProxy.getPage(page.pageNumber);
+          renderedPdfPage = await pdfProxy.getPage(page.pageNumber);
+          const pdfPage = renderedPdfPage;
           if (cancelled) return;
 
           const baseViewport = pdfPage.getViewport({ scale: 1.0 });
@@ -629,6 +635,9 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
         } catch {
           // Cancelled renders leave the previously painted bitmap intact on screen
         } finally {
+          try {
+            renderedPdfPage?.cleanup?.();
+          } catch {}
           offscreen.width = 0;
           offscreen.height = 0;
           releasePdfRenderSlot();
@@ -669,6 +678,16 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       landscapeBaseWidthPx,
       availableReaderWidthPx,
     ]);
+
+    useEffect(() => {
+      return () => {
+        const c = pdfCanvasRef.current;
+        if (c) {
+          c.width = 0;
+          c.height = 0;
+        }
+      };
+    }, []);
 
     const renderParagraphWords = (paraId: string, text: string) => {
       const isSpeakingThis = activeSpeechParaId === paraId;
@@ -1513,7 +1532,6 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       prev.readerTheme === next.readerTheme &&
       prev.paperThemeClasses === next.paperThemeClasses &&
       prev.pdfProxy === next.pdfProxy &&
-      prev.underlineMode === next.underlineMode &&
       prev.skipCitations === next.skipCitations &&
       prev.searchQuery === next.searchQuery &&
       prev.activeSearchParagraphId === next.activeSearchParagraphId &&
@@ -1530,10 +1548,10 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
 );
 
 export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
-  documents: _documents,
   currentDocument,
   currentPageNumber,
   pageJumpRequest,
+  paragraphJumpRequest,
   onSelectPage,
   highlights,
   onAddHighlight,
@@ -1549,14 +1567,23 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   disableGlobalShortcuts = false,
   onUpdateDocumentPage,
   onShowToast,
+  onRegisterBackHandler,
 }) => {
   const env = useEnvironment();
   const isCompactLandscape = env.layout.isCompactLandscape;
   const isPhoneAudioBar = env.isPhone || isCompactLandscape || env.width < 780;
   const canDockWordInline = env.layout.canDockWordSidebarInline;
 
+  const underlineModeRef = useRef<boolean>(underlineMode);
+  underlineModeRef.current = underlineMode;
+  const highlightsRef = useRef<HighlightAnnotation[]>(highlights);
+  highlightsRef.current = highlights;
+  const lastSelectionMouseUpMsRef = useRef<number>(0);
+
   const [isAudioSettingsOpen, setIsAudioSettingsOpen] =
     useState<boolean>(false);
+  const isAudioSettingsOpenRef = useRef<boolean>(false);
+  isAudioSettingsOpenRef.current = isAudioSettingsOpen;
   const [measuredReaderWidth, setMeasuredReaderWidth] = useState<number>(0);
 
   const [speechState, setSpeechState] = useState<ActiveSpeechState>(() =>
@@ -1590,6 +1617,29 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   const underlinePopoverStateRef = useRef<UnderlinePopoverState | null>(null);
   underlinePopoverStateRef.current = underlinePopover;
   const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    const handler = () => {
+      if (underlinePopoverStateRef.current !== null) {
+        setUnderlinePopover(null);
+        return true;
+      }
+      if (isAudioSettingsOpenRef.current) {
+        setIsAudioSettingsOpen(false);
+        return true;
+      }
+      if (selectedWordTargetRef.current !== null) {
+        setSelectedWordTarget(null);
+        return true;
+      }
+      return false;
+    };
+    onRegisterBackHandler(handler);
+    return () => {
+      onRegisterBackHandler(null);
+    };
+  }, [onRegisterBackHandler]);
 
   // Brief blue flash ONLY when pressing a word (disappears after ~420ms or once word is played/passed)
   const [pressedWordFlash, setPressedWordFlash] = useState<{
@@ -2076,6 +2126,21 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       );
     }
   }, [pageJumpRequest, scrollElementIntoReaderView]);
+
+  // Explicit paragraph/page jump from external navigation (e.g. annotations or notes list)
+  useEffect(() => {
+    if (!paragraphJumpRequest) return;
+    const paraEl = paragraphJumpRequest.paragraphId
+      ? paragraphRefs.current[paragraphJumpRequest.paragraphId]
+      : null;
+    const targetEl =
+      paraEl || pageRefs.current[paragraphJumpRequest.pageNumber] || null;
+    if (targetEl) {
+      scrollElementIntoReaderView(targetEl, paraEl ? 'center' : 'start', true);
+    }
+    lastReportedPageRef.current = paragraphJumpRequest.pageNumber;
+    onSelectPage(paragraphJumpRequest.pageNumber);
+  }, [paragraphJumpRequest, scrollElementIntoReaderView, onSelectPage]);
 
   // Cancel follow-camera whenever playback stops or pauses
   useEffect(() => {
@@ -3236,6 +3301,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     ) => {
       e.stopPropagation();
 
+      if (Date.now() - lastSelectionMouseUpMsRef.current < 140) return;
+
       const selection = window.getSelection();
       const selectedStr = selection ? selection.toString().trim() : '';
       if (selectedStr.length >= 2) {
@@ -4042,7 +4109,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         return;
       }
 
-      const paraHighlights = highlights.filter(
+      lastSelectionMouseUpMsRef.current = Date.now();
+
+      const paraHighlights = highlightsRef.current.filter(
         (h) =>
           h.documentId === currentDocument.id &&
           h.pageNumber === pageNumber &&
@@ -4059,14 +4128,14 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         existingRanges
       );
 
-      if (underlineMode) {
+      if (underlineModeRef.current) {
         try {
           selection.removeAllRanges();
         } catch {}
 
         if (decision.action === 'remove') {
           for (const id of decision.removeIds) {
-            onDeleteHighlight(id);
+            await onDeleteHighlight(id);
           }
           setUnderlinePopover(null);
           return;
@@ -4074,7 +4143,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
         if (decision.action === 'merge') {
           for (const id of decision.removeIds) {
-            onDeleteHighlight(id);
+            await onDeleteHighlight(id);
           }
           const created = await onAddHighlight(
             pageNumber,
@@ -4154,8 +4223,6 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       });
     },
     [
-      underlineMode,
-      highlights,
       currentDocument.id,
       onAddHighlight,
       onDeleteHighlight,
@@ -4325,7 +4392,6 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   readerTheme={readerTheme}
                   paperThemeClasses={paperThemeClasses}
                   pdfProxy={activePdfProxy}
-                  underlineMode={underlineMode}
                   skipCitations={speechState.skipCitations}
                   pageHighlights={pageHighlights}
                   activeUnderlineId={
@@ -4468,7 +4534,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
               maxHeight: `${Math.max(110, bottomSafeMax - topSafeMin)}px`,
               transform: useAboveTransform ? 'translateY(-100%)' : 'translateY(0)',
             }}
-            className="fixed z-50 overflow-y-auto rounded-xl bg-white dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 shadow-2xl p-2.5 text-xs text-black dark:text-white"
+            className={`fixed z-50 overflow-y-auto rounded-xl border shadow-2xl p-2.5 text-xs ${
+              readerTheme === 'sepia'
+                ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
+                : 'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
+            }`}
           >
             {underlinePopover.kind === 'selection' ? (
               <div className="flex items-center justify-between gap-1.5">

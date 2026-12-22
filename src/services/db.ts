@@ -1,16 +1,17 @@
-import { openDB, IDBPDatabase } from 'idb';
-import {
+import { openDB, type IDBPDatabase } from 'idb';
+import type {
   StudyDocument,
   HighlightAnnotation,
   Flashcard,
   GlossaryTerm,
+  PageBookmark,
 } from '../types/study';
 import {
   INITIAL_DOCUMENTS,
   INITIAL_HIGHLIGHTS,
   INITIAL_FLASHCARDS,
   INITIAL_GLOSSARY,
-} from '../data/demoDocuments';
+} from '../data/demoDocuments.ts';
 
 const DB_NAME = 'studielasare_ai_offline_db';
 const DB_VERSION = 2;
@@ -23,6 +24,8 @@ export interface WorkspaceBundle {
   highlights: HighlightAnnotation[];
   flashcards: Flashcard[];
   glossary: GlossaryTerm[];
+  folders?: string[];
+  bookmarks?: PageBookmark[];
 }
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
@@ -137,12 +140,14 @@ export async function initializeStudyDatabase(): Promise<{
 export async function savePdfBinaryToDb(
   docId: string,
   buffer: ArrayBuffer
-): Promise<void> {
+): Promise<boolean> {
   try {
     const db = await getDb();
     await db.put('pdfFiles', buffer.slice(0), docId);
+    return true;
   } catch {
     // Ignore storage errors if IndexedDB quota is tight
+    return false;
   }
 }
 
@@ -161,6 +166,16 @@ export async function getPdfBinaryFromDb(
 export async function saveDocumentToDb(doc: StudyDocument): Promise<void> {
   const db = await getDb();
   await db.put('documents', doc);
+}
+
+export async function saveDocumentsToDb(docs: StudyDocument[]): Promise<void> {
+  if (docs.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('documents', 'readwrite');
+  for (const doc of docs) {
+    await tx.objectStore('documents').put(doc);
+  }
+  await tx.done;
 }
 
 export async function deleteDocumentFromDb(id: string): Promise<void> {
@@ -228,7 +243,63 @@ export async function saveGlossaryTermsToDb(terms: GlossaryTerm[]): Promise<void
   await Promise.all([...terms.map((t) => tx.store.put(t)), tx.done]);
 }
 
-export async function exportWorkspaceBundle(): Promise<WorkspaceBundle> {
+function sanitizeBundleFolders(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const folders: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    folders.push(trimmed);
+  }
+  return folders;
+}
+
+function sanitizeBundleBookmarks(raw: unknown): PageBookmark[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: PageBookmark[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const documentId =
+      typeof obj.documentId === 'string' ? obj.documentId.trim() : '';
+    const rawPage = obj.pageNumber;
+    if (
+      !id ||
+      !documentId ||
+      typeof rawPage !== 'number' ||
+      !Number.isFinite(rawPage) ||
+      rawPage < 1
+    ) {
+      continue;
+    }
+    const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+    const snippet = typeof obj.snippet === 'string' ? obj.snippet.trim() : '';
+    const createdAt =
+      typeof obj.createdAt === 'string' && obj.createdAt.trim()
+        ? obj.createdAt.trim()
+        : new Date().toISOString();
+
+    const clean: PageBookmark = {
+      id,
+      documentId,
+      pageNumber: Math.floor(rawPage),
+      createdAt,
+    };
+    if (label) clean.label = label;
+    if (snippet) clean.snippet = snippet;
+    valid.push(clean);
+  }
+  return valid;
+}
+
+export async function exportWorkspaceBundle(extras?: {
+  folders?: string[];
+  bookmarks?: PageBookmark[];
+}): Promise<WorkspaceBundle> {
   const db = await getDb();
   const [documents, highlights, flashcards, glossary] = await Promise.all([
     db.getAll('documents'),
@@ -237,7 +308,7 @@ export async function exportWorkspaceBundle(): Promise<WorkspaceBundle> {
     db.getAll('glossary'),
   ]);
 
-  return {
+  const bundle: WorkspaceBundle = {
     folderName: 'StudieLäsare AI Workspace',
     exportedAt: new Date().toISOString(),
     version: '1.0.0',
@@ -246,6 +317,15 @@ export async function exportWorkspaceBundle(): Promise<WorkspaceBundle> {
     flashcards,
     glossary,
   };
+
+  if (extras && Array.isArray(extras.folders)) {
+    bundle.folders = sanitizeBundleFolders(extras.folders);
+  }
+  if (extras && Array.isArray(extras.bookmarks)) {
+    bundle.bookmarks = sanitizeBundleBookmarks(extras.bookmarks);
+  }
+
+  return bundle;
 }
 
 function isSafeDataImageUrl(url: unknown): url is string {
@@ -404,7 +484,7 @@ export function validateWorkspaceBundle(raw: unknown): WorkspaceBundle {
       )
     : [];
 
-  return {
+  const result: WorkspaceBundle = {
     folderName:
       typeof obj.folderName === 'string'
         ? obj.folderName
@@ -419,6 +499,15 @@ export function validateWorkspaceBundle(raw: unknown): WorkspaceBundle {
     flashcards: validFlashcards,
     glossary: validGlossary,
   };
+
+  if (Array.isArray(obj.folders)) {
+    result.folders = sanitizeBundleFolders(obj.folders);
+  }
+  if (Array.isArray(obj.bookmarks)) {
+    result.bookmarks = sanitizeBundleBookmarks(obj.bookmarks);
+  }
+
+  return result;
 }
 
 export async function importWorkspaceBundle(bundle: unknown): Promise<{
@@ -426,6 +515,8 @@ export async function importWorkspaceBundle(bundle: unknown): Promise<{
   highlights: HighlightAnnotation[];
   flashcards: Flashcard[];
   glossary: GlossaryTerm[];
+  folders: string[];
+  bookmarks: PageBookmark[];
 }> {
   const validated = validateWorkspaceBundle(bundle);
   const db = await getDb();
@@ -455,13 +546,20 @@ export async function importWorkspaceBundle(bundle: unknown): Promise<{
     db.getAll('glossary'),
   ]);
 
-  return { documents, highlights, flashcards, glossary };
+  return {
+    documents,
+    highlights,
+    flashcards,
+    glossary,
+    folders: validated.folders ?? [],
+    bookmarks: validated.bookmarks ?? [],
+  };
 }
 
 export async function clearStudyDatabase(): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(
-    ['documents', 'highlights', 'flashcards', 'glossary'],
+    ['documents', 'highlights', 'flashcards', 'glossary', 'pdfFiles'],
     'readwrite'
   );
   await Promise.all([
@@ -469,6 +567,7 @@ export async function clearStudyDatabase(): Promise<void> {
     tx.objectStore('highlights').clear(),
     tx.objectStore('flashcards').clear(),
     tx.objectStore('glossary').clear(),
+    tx.objectStore('pdfFiles').clear(),
   ]);
   await tx.done;
 }

@@ -21,11 +21,19 @@ import {
   WifiOff,
   SlidersHorizontal,
   FileDown,
+  Bookmark,
+  NotebookText,
+  Pencil,
+  Check,
+  Archive,
+  ArchiveRestore,
+  Loader2,
 } from 'lucide-react';
 import {
   StudyDocument,
   StudyPage,
   HighlightAnnotation,
+  PageBookmark,
   ReaderTheme,
   SearchResult,
   ActiveSearchTarget,
@@ -38,9 +46,12 @@ import {
 import {
   initializeStudyDatabase,
   saveDocumentToDb,
+  saveDocumentsToDb,
   deleteDocumentFromDb,
   saveHighlightToDb,
   deleteHighlightFromDb,
+  exportWorkspaceBundle,
+  importWorkspaceBundle,
 } from './services/db';
 import {
   CURRENT_PDF_LAYOUT_VERSION,
@@ -49,9 +60,23 @@ import {
   getDocumentThumbnail,
   evictDocumentThumbnail,
 } from './services/pdfLoader';
+import {
+  loadBookmarksFromStorage,
+  saveBookmarksToStorage,
+  extractPageBookmarkSnippet,
+  togglePageBookmark,
+  updateBookmarkLabel,
+  removeBookmarksForDocument,
+  mergeBookmarks,
+} from './services/bookmarks';
 import { PDFReaderPane } from './components/PDFReaderPane';
 import { FloatingSearchBar } from './components/FloatingSearchBar';
 import { ShortcutsOverviewDialog } from './components/ShortcutsOverviewDialog';
+import { StudyDrawer, StudyDrawerTab } from './components/StudyDrawer';
+import {
+  ExportFallbackModal,
+  ExportFallbackPayload,
+} from './components/ExportFallbackModal';
 import {
   snapZoomLevel,
   stepZoomLevel,
@@ -74,7 +99,8 @@ import {
 } from './services/androidNative';
 import {
   buildStudyNotesMarkdown,
-  downloadMarkdownFile,
+  exportTextFile,
+  exportWorkspaceJsonString,
 } from './services/localExport';
 import { ttsEngine } from './services/ttsEngine';
 
@@ -196,6 +222,29 @@ export default function App() {
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(
     null
   );
+  const [libraryQuery, setLibraryQuery] = useState<string>('');
+  const [librarySort, setLibrarySort] = useState<'recent' | 'title' | 'pages'>(
+    'recent'
+  );
+  const [renamingDocId, setRenamingDocId] = useState<string | null>(null);
+  const [renamingTitle, setRenamingTitle] = useState<string>('');
+  const [uploadProgress, setUploadProgress] = useState<{
+    current: number;
+    total: number;
+    fileName: string;
+  } | null>(null);
+
+  // Bookmarks & Unified Study Drawer
+  const [bookmarks, setBookmarks] = useState<PageBookmark[]>(() =>
+    loadBookmarksFromStorage()
+  );
+  const [isStudyDrawerOpen, setIsStudyDrawerOpen] = useState<boolean>(false);
+  const [studyDrawerTab, setStudyDrawerTab] =
+    useState<StudyDrawerTab>('notes');
+
+  // Android-safe export fallback sheet
+  const [exportFallbackPayload, setExportFallbackPayload] =
+    useState<ExportFallbackPayload | null>(null);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -206,12 +255,26 @@ export default function App() {
     pageNumber: number;
     seq: number;
   } | null>(null);
+  const [paragraphJumpRequest, setParagraphJumpRequest] = useState<{
+    pageNumber: number;
+    paragraphId?: string;
+    seq: number;
+  } | null>(null);
 
   const [isImmersiveMode, setIsImmersiveMode] = useState<boolean>(false);
   const [isOverviewOpen, setIsOverviewOpen] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const docMenuRef = useRef<HTMLDivElement | null>(null);
+  const deletedDocIdsRef = useRef<Set<string>>(new Set());
+  const readerBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
+  const highlightsRef = useRef(highlights);
+  highlightsRef.current = highlights;
+  const bookmarksRef = useRef(bookmarks);
+  bookmarksRef.current = bookmarks;
 
   const showToast = useCallback((msg: string) => {
     if (toastTimerRef.current !== null) {
@@ -259,11 +322,25 @@ export default function App() {
           if (stalePdfs.length > 0) {
             void (async () => {
               for (const staleDoc of stalePdfs) {
-                if (cancelled) break;
-                const upgraded = await reextractStoredPdfLayout(staleDoc);
-                if (upgraded && !cancelled) {
+                if (cancelled || deletedDocIdsRef.current.has(staleDoc.id)) {
+                  continue;
+                }
+                const upgraded = await reextractStoredPdfLayout(staleDoc, {
+                  shouldAbortSave: () =>
+                    cancelled || deletedDocIdsRef.current.has(staleDoc.id),
+                });
+                if (
+                  upgraded &&
+                  !cancelled &&
+                  !deletedDocIdsRef.current.has(upgraded.id)
+                ) {
                   setDocuments((prev) =>
-                    prev.map((d) => (d.id === upgraded.id ? upgraded : d))
+                    prev.map((d) =>
+                      d.id === upgraded.id &&
+                      !deletedDocIdsRef.current.has(upgraded.id)
+                        ? upgraded
+                        : d
+                    )
                   );
                 }
               }
@@ -326,6 +403,10 @@ export default function App() {
     } catch {}
   }, [folders]);
 
+  useEffect(() => {
+    saveBookmarksToStorage(bookmarks);
+  }, [bookmarks]);
+
   const isOnline = useOnlineStatus();
   const env = useEnvironment();
   const isCompactLandscape = env.layout.isCompactLandscape;
@@ -342,7 +423,9 @@ export default function App() {
     !isDocMenuOpen &&
     !isToolsMenuOpen &&
     !isSearchBarOpen &&
-    !isOverviewOpen;
+    !isOverviewOpen &&
+    !isStudyDrawerOpen &&
+    !exportFallbackPayload;
 
   useEffect(() => {
     void setNativeImmersiveFullscreen(isImmersiveMode);
@@ -352,23 +435,31 @@ export default function App() {
   }, [isImmersiveMode]);
 
   const backStateRef = useRef({
+    hasExportFallback: false,
     isOverviewOpen: false,
     isToolsMenuOpen: false,
     isDocMenuOpen: false,
     isSearchBarOpen: false,
+    isStudyDrawerOpen: false,
     isImmersiveMode: false,
   });
   backStateRef.current = {
+    hasExportFallback: Boolean(exportFallbackPayload),
     isOverviewOpen,
     isToolsMenuOpen,
     isDocMenuOpen,
     isSearchBarOpen,
+    isStudyDrawerOpen,
     isImmersiveMode,
   };
 
   useEffect(() => {
     return registerAndroidBackButtonHandler(() => {
       const s = backStateRef.current;
+      if (s.hasExportFallback) {
+        setExportFallbackPayload(null);
+        return true;
+      }
       if (s.isOverviewOpen) {
         setIsOverviewOpen(false);
         return true;
@@ -382,11 +473,20 @@ export default function App() {
         setMovingDocId(null);
         setConfirmDeleteDocId(null);
         setIsCreatingFolder(false);
+        setRenamingDocId(null);
+        setRenamingTitle('');
         return true;
       }
       if (s.isSearchBarOpen) {
         setIsSearchBarOpen(false);
         setActiveSearchTarget(null);
+        return true;
+      }
+      if (s.isStudyDrawerOpen) {
+        setIsStudyDrawerOpen(false);
+        return true;
+      }
+      if (readerBackHandlerRef.current?.()) {
         return true;
       }
       if (s.isImmersiveMode) {
@@ -416,12 +516,18 @@ export default function App() {
           return;
         }
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')
+      ) {
         e.preventDefault();
         setIsImmersiveMode(false);
         setIsOverviewOpen(false);
         setIsToolsMenuOpen(false);
         setIsDocMenuOpen(false);
+        if (isPhoneBar) {
+          setIsStudyDrawerOpen(false);
+        }
         setIsSearchBarOpen((prev) => {
           if (prev) setActiveSearchTarget(null);
           return !prev;
@@ -450,15 +556,17 @@ export default function App() {
         setMovingDocId(null);
         setConfirmDeleteDocId(null);
         setIsCreatingFolder(false);
+        setRenamingDocId(null);
+        setRenamingTitle('');
         setIsOverviewOpen(false);
-        if (!isSearchBarOpen) {
+        if (!isSearchBarOpen && !isStudyDrawerOpen && !exportFallbackPayload) {
           setIsImmersiveMode(false);
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isSearchBarOpen]);
+  }, [isSearchBarOpen, isStudyDrawerOpen, exportFallbackPayload, isPhoneBar]);
 
   const currentDocument = useMemo(() => {
     return (
@@ -467,6 +575,14 @@ export default function App() {
       INITIAL_DOCUMENTS[0]
     );
   }, [documents, currentDocId]);
+
+  useEffect(() => {
+    const maxPage = Math.max(1, currentDocument.pageCount);
+    setCurrentPageNumber((prev) => {
+      const clamped = Math.max(1, Math.min(maxPage, prev));
+      return clamped === prev ? prev : clamped;
+    });
+  }, [currentDocument.id, currentDocument.pageCount]);
 
   useEffect(() => {
     const activeId = currentDocument.id;
@@ -507,44 +623,349 @@ export default function App() {
     return Array.from(set);
   }, [folders, documents]);
 
+  const currentDocHighlightsCount = useMemo(
+    () => highlights.filter((h) => h.documentId === currentDocument.id).length,
+    [highlights, currentDocument.id]
+  );
+
+  const currentDocBookmarksCount = useMemo(
+    () => bookmarks.filter((b) => b.documentId === currentDocument.id).length,
+    [bookmarks, currentDocument.id]
+  );
+
+  const isCurrentPageBookmarked = useMemo(
+    () =>
+      bookmarks.some(
+        (b) =>
+          b.documentId === currentDocument.id &&
+          b.pageNumber === currentPage.pageNumber
+      ),
+    [bookmarks, currentDocument.id, currentPage.pageNumber]
+  );
+
+  const filteredSortedDocuments = useMemo(() => {
+    const q = libraryQuery.trim().toLowerCase();
+    const filtered = q
+      ? documents.filter(
+          (d) =>
+            d.title.toLowerCase().includes(q) ||
+            d.fileName.toLowerCase().includes(q) ||
+            (d.folderName?.toLowerCase().includes(q) ?? false)
+        )
+      : documents;
+    return filtered.slice().sort((a, b) => {
+      if (librarySort === 'title') {
+        return a.title.localeCompare(b.title, undefined, {
+          sensitivity: 'base',
+        });
+      }
+      if (librarySort === 'pages') {
+        return b.pageCount - a.pageCount || a.title.localeCompare(b.title);
+      }
+      const timeA = Date.parse(a.lastOpenedAt || a.addedAt || '') || 0;
+      const timeB = Date.parse(b.lastOpenedAt || b.addedAt || '') || 0;
+      return timeB - timeA;
+    });
+  }, [documents, libraryQuery, librarySort]);
+
   const handleSelectDocument = (docId: string) => {
+    const nowIso = new Date().toISOString();
+    const target = documentsRef.current.find((d) => d.id === docId);
+    if (target) {
+      const updatedDoc: StudyDocument = { ...target, lastOpenedAt: nowIso };
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === docId ? updatedDoc : d))
+      );
+      void saveDocumentToDb(updatedDoc).catch(() => undefined);
+    }
     setCurrentDocId(docId);
     setCurrentPageNumber(1);
     setPageJumpRequest((prev) => ({ pageNumber: 1, seq: (prev?.seq ?? 0) + 1 }));
     setActiveSearchTarget(null);
     setIsDocMenuOpen(false);
+    setRenamingDocId(null);
+    setRenamingTitle('');
   };
 
-  const handleUploadPdf = async (file: File) => {
-    showToast(`Loading "${file.name}" into local workspace…`);
+  const handleStartRename = (doc: StudyDocument) => {
+    setRenamingDocId(doc.id);
+    setRenamingTitle(doc.title);
+    setMovingDocId(null);
+    setConfirmDeleteDocId(null);
+  };
+
+  const handleCommitRename = async (docId: string) => {
+    const trimmed = renamingTitle.trim();
+    setRenamingDocId(null);
+    setRenamingTitle('');
+    if (!trimmed) return;
+    const target = documentsRef.current.find((d) => d.id === docId);
+    if (!target || target.title === trimmed) return;
+    const updatedDoc: StudyDocument = { ...target, title: trimmed };
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === docId ? updatedDoc : d))
+    );
     try {
-      const newDoc = await parseUploadedPdfFile(file);
-      await saveDocumentToDb(newDoc);
-      setDocuments((prev) => [newDoc, ...prev]);
-      setCurrentDocId(newDoc.id);
-      setCurrentPageNumber(1);
-      setPageJumpRequest((prev) => ({ pageNumber: 1, seq: (prev?.seq ?? 0) + 1 }));
-      const langNameMap: Record<string, string> = {
-        'sv-SE': 'Swedish',
-        'it-IT': 'Italian',
-        'es-ES': 'Spanish',
-        'en-US': 'English',
-      };
-      const langName = langNameMap[newDoc.detectedLang || 'en-US'] || 'English';
-      showToast(
-        `"${newDoc.title}" (${newDoc.pageCount} pages, ${langName}) added!`
-      );
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Upload failed';
-      showToast(msg);
+      await saveDocumentToDb(updatedDoc);
+      showToast(`Renamed to "${trimmed}".`);
+    } catch (err) {
+      console.error('Failed to persist document rename:', err);
+      showToast('Could not save the new title.');
     }
   };
 
-  const handleExportNotesMarkdown = useCallback(() => {
+  const handleUploadFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const total = files.length;
+    let lastUploaded: StudyDocument | null = null;
+    let failedCount = 0;
+
+    const langNameMap: Record<string, string> = {
+      'sv-SE': 'Swedish',
+      'it-IT': 'Italian',
+      'es-ES': 'Spanish',
+      'en-US': 'English',
+    };
+
+    try {
+      for (let i = 0; i < total; i += 1) {
+        const file = files[i];
+        setUploadProgress({
+          current: i + 1,
+          total,
+          fileName: file.name,
+        });
+        try {
+          const newDoc = await parseUploadedPdfFile(file, {
+            onBinaryStorageWarning: (name) =>
+              showToast(
+                `Storage full: "${name}" text was saved, but its PDF pages may not reload offline.`
+              ),
+          });
+          await saveDocumentToDb(newDoc);
+          setDocuments((prev) => [newDoc, ...prev]);
+          lastUploaded = newDoc;
+        } catch (err: unknown) {
+          failedCount += 1;
+          const msg = err instanceof Error ? err.message : 'Upload failed';
+          showToast(total > 1 ? `Failed "${file.name}": ${msg}` : msg);
+        }
+      }
+    } finally {
+      setUploadProgress(null);
+    }
+
+    if (lastUploaded) {
+      setCurrentDocId(lastUploaded.id);
+      setCurrentPageNumber(1);
+      setPageJumpRequest((prev) => ({
+        pageNumber: 1,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      if (total === 1) {
+        const langName =
+          langNameMap[lastUploaded.detectedLang || 'en-US'] || 'English';
+        showToast(
+          `"${lastUploaded.title}" (${lastUploaded.pageCount} pages, ${langName}) added!`
+        );
+      } else {
+        const addedCount = total - failedCount;
+        showToast(
+          failedCount > 0
+            ? `Added ${addedCount} of ${total} documents (${failedCount} failed).`
+            : `Added ${addedCount} documents to your library!`
+        );
+      }
+    }
+  };
+
+  const handleToggleBookmarkCurrentPage = useCallback(() => {
+    const snippet = extractPageBookmarkSnippet(currentPage);
+    const result = togglePageBookmark(bookmarksRef.current, {
+      documentId: currentDocument.id,
+      pageNumber: currentPage.pageNumber,
+      snippet,
+    });
+    setBookmarks(result.bookmarks);
+    showToast(
+      result.added
+        ? `Bookmarked page ${currentPage.pageNumber}.`
+        : `Removed bookmark for page ${currentPage.pageNumber}.`
+    );
+  }, [currentDocument.id, currentPage, showToast]);
+
+  const handleUpdateBookmarkLabel = useCallback(
+    (id: string, label?: string) => {
+      setBookmarks((prev) => updateBookmarkLabel(prev, id, label));
+    },
+    []
+  );
+
+  const handleDeleteBookmark = useCallback(
+    (id: string) => {
+      setBookmarks((prev) => prev.filter((b) => b.id !== id));
+      showToast('Bookmark removed.');
+    },
+    [showToast]
+  );
+
+  const handleExportNotesMarkdown = useCallback(async () => {
     const markdown = buildStudyNotesMarkdown(currentDocument, highlights);
-    downloadMarkdownFile(`${currentDocument.title}-notes.md`, markdown);
-    showToast(`Exported notes for "${currentDocument.title}" as Markdown.`);
+    const filename = `${currentDocument.title}-notes.md`;
+    const title = `${currentDocument.title} — Study Notes`;
+    const res = await exportTextFile({
+      filename,
+      content: markdown,
+      mimeType: 'text/markdown;charset=utf-8',
+      title,
+      preferMobileShare: env.isNative || env.isPhone || env.isTablet,
+    });
+    if (res.needsFallbackSheet) {
+      setExportFallbackPayload({
+        title,
+        filename: res.filename,
+        content: markdown,
+        mimeType: 'text/markdown;charset=utf-8',
+        copiedToClipboard: res.copiedToClipboard,
+      });
+      return;
+    }
+    if (res.method === 'share') {
+      showToast(`Shared notes for "${currentDocument.title}".`);
+    } else if (res.method === 'clipboard') {
+      showToast(`Copied notes for "${currentDocument.title}" to clipboard.`);
+    } else {
+      showToast(`Exported notes for "${currentDocument.title}" as Markdown.`);
+    }
+  }, [
+    currentDocument,
+    highlights,
+    env.isNative,
+    env.isPhone,
+    env.isTablet,
+    showToast,
+  ]);
+
+  const handleCopyNotesMarkdown = useCallback(async () => {
+    const markdown = buildStudyNotesMarkdown(currentDocument, highlights);
+    const filename = `${currentDocument.title}-notes.md`;
+    const title = `${currentDocument.title} — Study Notes`;
+    let copied = false;
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      try {
+        await navigator.clipboard.writeText(markdown);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      showToast(`Copied notes for "${currentDocument.title}" to clipboard.`);
+      return;
+    }
+    setExportFallbackPayload({
+      title,
+      filename,
+      content: markdown,
+      mimeType: 'text/markdown;charset=utf-8',
+      copiedToClipboard: false,
+    });
   }, [currentDocument, highlights, showToast]);
+
+  const handleExportWorkspaceBackup = useCallback(async () => {
+    try {
+      const bundle = await exportWorkspaceBundle({ folders, bookmarks });
+      const jsonString = exportWorkspaceJsonString(bundle);
+      const today = new Date().toISOString().slice(0, 10);
+      const filename = `lector-workspace-backup-${today}.json`;
+      const title = 'Lector Workspace Backup';
+      const res = await exportTextFile({
+        filename,
+        content: jsonString,
+        mimeType: 'application/json;charset=utf-8',
+        title,
+        preferMobileShare: env.isNative || env.isPhone || env.isTablet,
+      });
+      if (res.needsFallbackSheet) {
+        setExportFallbackPayload({
+          title,
+          filename: res.filename,
+          content: jsonString,
+          mimeType: 'application/json;charset=utf-8',
+          copiedToClipboard: res.copiedToClipboard,
+        });
+        return;
+      }
+      if (res.method === 'share') {
+        showToast(`Shared workspace backup (${res.filename}).`);
+      } else if (res.method === 'clipboard') {
+        showToast('Copied workspace backup JSON to clipboard.');
+      } else {
+        showToast(`Exported workspace backup (${res.filename}).`);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Backup export failed';
+      showToast(`Backup failed: ${msg}`);
+    }
+  }, [folders, bookmarks, env.isNative, env.isPhone, env.isTablet, showToast]);
+
+  const handleImportWorkspaceBackup = useCallback(
+    async (file: File) => {
+      try {
+        const rawText = await file.text();
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          showToast('Could not read backup: file is not valid JSON.');
+          return;
+        }
+        const imported = await importWorkspaceBundle(parsed);
+        setDocuments(imported.documents);
+        setHighlights(imported.highlights);
+        setFolders((prev) => {
+          const merged = new Set<string>(prev);
+          for (const f of imported.folders) {
+            const trimmed = f.trim();
+            if (trimmed) merged.add(trimmed);
+          }
+          return Array.from(merged);
+        });
+        setBookmarks((prev) => mergeBookmarks(prev, imported.bookmarks));
+        if (
+          imported.documents.length > 0 &&
+          !imported.documents.some((d) => d.id === currentDocId)
+        ) {
+          setCurrentDocId(imported.documents[0].id);
+          setCurrentPageNumber(1);
+        }
+        const summary = [
+          `${imported.documents.length} PDF${imported.documents.length === 1 ? '' : 's'}`,
+          `${imported.highlights.length} note${imported.highlights.length === 1 ? '' : 's'}`,
+        ];
+        if (imported.folders.length > 0) {
+          summary.push(
+            `${imported.folders.length} folder${imported.folders.length === 1 ? '' : 's'}`
+          );
+        }
+        if (imported.bookmarks.length > 0) {
+          summary.push(
+            `${imported.bookmarks.length} bookmark${imported.bookmarks.length === 1 ? '' : 's'}`
+          );
+        }
+        showToast(`Restored backup: ${summary.join(', ')}.`);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Invalid backup file';
+        showToast(`Restore failed: ${msg}`);
+      }
+    },
+    [currentDocId, showToast]
+  );
 
   const handleDeleteDocument = async (docId: string) => {
     if (documents.length <= 1) {
@@ -552,16 +973,22 @@ export default function App() {
       return;
     }
     const toDelete = documents.find((d) => d.id === docId);
+    deletedDocIdsRef.current.add(docId);
     await deleteDocumentFromDb(docId);
     evictDocumentThumbnail(docId);
 
     const updated = documents.filter((d) => d.id !== docId);
     setDocuments(updated);
     setHighlights((prev) => prev.filter((h) => h.documentId !== docId));
+    setBookmarks((prev) => removeBookmarksForDocument(prev, docId));
 
     if (currentDocId === docId && updated.length > 0) {
       setCurrentDocId(updated[0].id);
       setCurrentPageNumber(1);
+    }
+    if (renamingDocId === docId) {
+      setRenamingDocId(null);
+      setRenamingTitle('');
     }
     setConfirmDeleteDocId(null);
     showToast(`"${toDelete?.title || 'Document'}" deleted.`);
@@ -580,13 +1007,23 @@ export default function App() {
     showToast(`Folder "${trimmed}" created.`);
   };
 
-  const handleDeleteFolder = (folderName: string) => {
+  const handleDeleteFolder = async (folderName: string) => {
+    const affectedDocs = documentsRef.current
+      .filter((d) => d.folderName === folderName)
+      .map((d) => ({ ...d, folderName: undefined }));
     setFolders((prev) => prev.filter((f) => f !== folderName));
     setDocuments((prev) =>
       prev.map((d) =>
         d.folderName === folderName ? { ...d, folderName: undefined } : d
       )
     );
+    if (affectedDocs.length > 0) {
+      try {
+        await saveDocumentsToDb(affectedDocs);
+      } catch (err) {
+        console.error('Failed to persist folder deletion on documents:', err);
+      }
+    }
     showToast(`Folder "${folderName}" removed.`);
   };
 
@@ -611,11 +1048,6 @@ export default function App() {
         : `"${doc.title}" removed from folder.`
     );
   };
-
-  const documentsRef = useRef(documents);
-  documentsRef.current = documents;
-  const highlightsRef = useRef(highlights);
-  highlightsRef.current = highlights;
 
   const handleSelectPage = useCallback((p: number) => {
     setCurrentPageNumber(p);
@@ -751,6 +1183,17 @@ export default function App() {
         setCurrentDocId(result.documentId);
       }
       setCurrentPageNumber(result.pageNumber);
+      setPageJumpRequest((prev) => ({
+        pageNumber: result.pageNumber,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      if (result.paragraphId) {
+        setParagraphJumpRequest((prev) => ({
+          pageNumber: result.pageNumber,
+          paragraphId: result.paragraphId,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
       setActiveSearchTarget((prev) => ({
         pageNumber: result.pageNumber,
         paragraphId: result.paragraphId,
@@ -770,10 +1213,20 @@ export default function App() {
     setActiveSearchTarget(null);
   }, []);
 
+  const handleRegisterBackHandler = useCallback(
+    (fn: (() => boolean) | null) => {
+      readerBackHandlerRef.current = fn;
+    },
+    []
+  );
+
+  const isSepia = readerTheme === 'sepia';
+
   const renderDocumentCard = (doc: StudyDocument) => {
     const isCurrent = doc.id === currentDocument.id;
     const isConfirmingDelete = confirmDeleteDocId === doc.id;
     const isMoving = movingDocId === doc.id;
+    const isRenaming = renamingDocId === doc.id;
     const thumbUrl = getDocumentThumbnail(doc);
 
     return (
@@ -781,102 +1234,214 @@ export default function App() {
         key={doc.id}
         className={`rounded-xl border transition-all ${
           isCurrent
-            ? 'bg-sky-50/80 dark:bg-sky-950/40 border-sky-300 dark:border-sky-700 shadow-xs'
-            : 'bg-white/70 dark:bg-neutral-900/70 hover:bg-neutral-100/80 dark:hover:bg-neutral-800 border-neutral-200 dark:border-neutral-800'
+            ? isSepia
+              ? 'bg-[#EAE0C8] border-[#C9B38A] shadow-xs'
+              : 'bg-sky-50/80 dark:bg-sky-950/40 border-sky-300 dark:border-sky-700 shadow-xs'
+            : isSepia
+              ? 'bg-[#FDF9F0] hover:bg-[#F4EEDC] border-[#E4D5B7]'
+              : 'bg-white/70 dark:bg-neutral-900/70 hover:bg-neutral-100/80 dark:hover:bg-neutral-800 border-neutral-200 dark:border-neutral-800'
         }`}
       >
-        <div className="flex items-center justify-between p-2 gap-2.5">
-          {/* Select document + PDF page preview thumbnail */}
-          <button
-            type="button"
-            onClick={() => handleSelectDocument(doc.id)}
-            className="flex-1 flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
-          >
-            {/* Miniature PDF page preview thumbnail */}
-            <div className="w-9 h-12 rounded border border-neutral-300 dark:border-neutral-700 bg-white overflow-hidden shrink-0 shadow-2xs flex items-center justify-center">
-              {thumbUrl ? (
-                <img
-                  src={thumbUrl}
-                  alt={doc.title}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <BookOpen className="w-4 h-4 text-neutral-400" />
-              )}
+        <div className="flex items-center justify-between p-2 gap-2">
+          {isRenaming ? (
+            <div className="flex-1 flex items-center gap-1.5 min-w-0">
+              <input
+                type="text"
+                autoFocus
+                aria-label={`Rename ${doc.title}`}
+                value={renamingTitle}
+                onChange={(e) => setRenamingTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void handleCommitRename(doc.id);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRenamingDocId(null);
+                    setRenamingTitle('');
+                  }
+                }}
+                className={`flex-1 min-w-0 px-2 py-1 text-xs rounded-lg border focus:outline-none focus:ring-1 focus:ring-sky-500 ${
+                  isSepia
+                    ? 'border-[#C9B38A] bg-[#FDF9F0] text-[#2F2418]'
+                    : 'border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-black dark:text-white'
+                }`}
+              />
+              <button
+                type="button"
+                aria-label="Save new title"
+                onClick={() => void handleCommitRename(doc.id)}
+                disabled={!renamingTitle.trim()}
+                className="p-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Cancel rename"
+                onClick={() => {
+                  setRenamingDocId(null);
+                  setRenamingTitle('');
+                }}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                  isSepia
+                    ? 'text-[#6A543B] hover:bg-[#EAE0C8]'
+                    : 'text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span
-                  className={`text-xs font-semibold truncate ${
-                    isCurrent
-                      ? 'text-sky-700 dark:text-sky-300'
-                      : 'text-black dark:text-white'
+          ) : (
+            <>
+              {/* Select document + PDF page preview thumbnail */}
+              <button
+                type="button"
+                onClick={() => handleSelectDocument(doc.id)}
+                className="flex-1 flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
+              >
+                {/* Miniature PDF page preview thumbnail */}
+                <div
+                  className={`w-9 h-12 rounded border overflow-hidden shrink-0 shadow-2xs flex items-center justify-center ${
+                    isSepia
+                      ? 'border-[#D9C7A3] bg-[#FDF9F0]'
+                      : 'border-neutral-300 dark:border-neutral-700 bg-white'
                   }`}
                 >
-                  {doc.title}
-                </span>
-                {isCurrent && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-sky-100 dark:bg-sky-900/80 text-sky-700 dark:text-sky-300 shrink-0">
-                    Active
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 text-[10px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                <span className="font-mono-num font-medium">
-                  {doc.pageCount} pages
-                </span>
-                {doc.folderName && (
-                  <>
-                    <span>•</span>
-                    <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 truncate max-w-[100px]">
-                      <Folder className="w-2.5 h-2.5 shrink-0" />
-                      <span className="truncate">{doc.folderName}</span>
+                  {thumbUrl ? (
+                    <img
+                      src={thumbUrl}
+                      alt={doc.title}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <BookOpen className="w-4 h-4 text-neutral-400" />
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`text-xs font-semibold truncate ${
+                        isCurrent
+                          ? isSepia
+                            ? 'text-[#2F2418]'
+                            : 'text-sky-700 dark:text-sky-300'
+                          : isSepia
+                            ? 'text-[#2F2418]'
+                            : 'text-black dark:text-white'
+                      }`}
+                    >
+                      {doc.title}
                     </span>
-                  </>
-                )}
+                    {isCurrent && (
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.2 rounded shrink-0 ${
+                          isSepia
+                            ? 'bg-[#D9C7A3]/60 text-[#4A3823]'
+                            : 'bg-sky-100 dark:bg-sky-900/80 text-sky-700 dark:text-sky-300'
+                        }`}
+                      >
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={`flex items-center gap-2 text-[10px] mt-0.5 ${
+                      isSepia
+                        ? 'text-[#6A543B]'
+                        : 'text-neutral-500 dark:text-neutral-400'
+                    }`}
+                  >
+                    <span className="font-mono-num font-medium">
+                      {doc.pageCount} pages
+                    </span>
+                    {doc.folderName && (
+                      <>
+                        <span>•</span>
+                        <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 truncate max-w-[100px]">
+                          <Folder className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">{doc.folderName}</span>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </button>
+
+              {/* Action buttons */}
+              <div className="flex items-center gap-0.5 shrink-0">
+                {/* Rename document */}
+                <button
+                  type="button"
+                  onClick={() => handleStartRename(doc)}
+                  aria-label={`Rename ${doc.title}`}
+                  title="Rename PDF"
+                  className={`p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'text-[#7A6246] hover:text-[#2F2418] hover:bg-[#EAE0C8]'
+                      : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Move to folder */}
+                <button
+                  type="button"
+                  onClick={() => setMovingDocId(isMoving ? null : doc.id)}
+                  aria-label={`Move ${doc.title} to folder`}
+                  title="Move to folder"
+                  className={`p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                    isMoving
+                      ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                      : isSepia
+                        ? 'text-[#7A6246] hover:text-[#2F2418] hover:bg-[#EAE0C8]'
+                        : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <Folder className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Delete document */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmDeleteDocId(isConfirmingDelete ? null : doc.id)
+                  }
+                  aria-label={`Delete ${doc.title}`}
+                  title="Delete PDF from library"
+                  className={`p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                    isConfirmingDelete
+                      ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                      : 'text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50'
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
               </div>
-            </div>
-          </button>
-
-          {/* Action buttons */}
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Move to folder */}
-            <button
-              type="button"
-              onClick={() => setMovingDocId(isMoving ? null : doc.id)}
-              title="Move to folder"
-              className={`p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                isMoving
-                  ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
-                  : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800'
-              }`}
-            >
-              <Folder className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Delete document */}
-            <button
-              type="button"
-              onClick={() =>
-                setConfirmDeleteDocId(isConfirmingDelete ? null : doc.id)
-              }
-              title="Delete PDF from library"
-              className={`p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                isConfirmingDelete
-                  ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
-                  : 'text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50'
-              }`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
+            </>
+          )}
         </div>
 
         {/* Inline Folder Selector Popover */}
-        {isMoving && (
-          <div className="px-2.5 pb-2.5 pt-1 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/90 text-xs">
-            <span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium block mb-1">
+        {isMoving && !isRenaming && (
+          <div
+            className={`px-2.5 pb-2.5 pt-1 border-t text-xs ${
+              isSepia
+                ? 'border-[#E4D5B7] bg-[#F4EEDC]'
+                : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/90'
+            }`}
+          >
+            <span
+              className={`text-[10px] font-medium block mb-1 ${
+                isSepia
+                  ? 'text-[#6A543B]'
+                  : 'text-neutral-500 dark:text-neutral-400'
+              }`}
+            >
               Select target folder:
             </span>
             <div className="flex flex-wrap gap-1">
@@ -886,7 +1451,9 @@ export default function App() {
                 className={`px-2 py-0.5 rounded-md text-[10px] font-medium border transition-colors cursor-pointer ${
                   !doc.folderName
                     ? 'bg-sky-600 text-white border-sky-600'
-                    : 'bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 hover:border-sky-400'
+                    : isSepia
+                      ? 'bg-[#FDF9F0] text-[#2F2418] border-[#D9C7A3] hover:border-sky-500'
+                      : 'bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 hover:border-sky-400'
                 }`}
               >
                 No folder
@@ -899,7 +1466,9 @@ export default function App() {
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border transition-colors cursor-pointer ${
                     doc.folderName === fName
                       ? 'bg-amber-600 text-white border-amber-600'
-                      : 'bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 hover:border-amber-400'
+                      : isSepia
+                        ? 'bg-[#FDF9F0] text-[#2F2418] border-[#D9C7A3] hover:border-amber-500'
+                        : 'bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 hover:border-amber-400'
                   }`}
                 >
                   <Folder className="w-2.5 h-2.5 shrink-0" />
@@ -911,7 +1480,7 @@ export default function App() {
         )}
 
         {/* Inline Confirm delete */}
-        {isConfirmingDelete && (
+        {isConfirmingDelete && !isRenaming && (
           <div className="px-2.5 pb-2.5 pt-2 border-t border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/40 text-[11px]">
             <p className="text-rose-700 dark:text-rose-300 font-medium mb-1.5">
               Delete <strong>"{doc.title}"</strong> permanently?
@@ -966,9 +1535,9 @@ export default function App() {
     dragDepthRef.current = 0;
     setIsDraggingFile(false);
     const files = Array.from(e.dataTransfer.files || []);
-    const supported = files.find((f) => /\.(pdf|txt|md)$/i.test(f.name));
-    if (supported) {
-      void handleUploadPdf(supported);
+    const supported = files.filter((f) => /\.(pdf|txt|md)$/i.test(f.name));
+    if (supported.length > 0) {
+      void handleUploadFiles(supported);
     } else if (files.length > 0) {
       showToast('Drop a .pdf, .txt, or .md file to open it locally.');
     }
@@ -1008,11 +1577,26 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         accept=".pdf,.txt,.md"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          if (files.length > 0) {
+            void handleUploadFiles(files);
+            e.target.value = '';
+          }
+        }}
+      />
+      {/* Hidden Backup JSON Input for Workspace Restore */}
+      <input
+        ref={backupInputRef}
+        type="file"
+        accept=".json,application/json"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) {
-            void handleUploadPdf(file);
+            void handleImportWorkspaceBackup(file);
             e.target.value = '';
           }
         }}
@@ -1057,6 +1641,7 @@ export default function App() {
               onClick={() => {
                 setIsToolsMenuOpen(false);
                 setIsSearchBarOpen(false);
+                setIsStudyDrawerOpen(false);
                 setActiveSearchTarget(null);
                 setIsDocMenuOpen((prev) => !prev);
               }}
@@ -1114,6 +1699,71 @@ export default function App() {
               </select>
             </div>
 
+            {/* 1-tap Bookmark current page */}
+            <button
+              type="button"
+              aria-pressed={isCurrentPageBookmarked}
+              aria-label={
+                isCurrentPageBookmarked
+                  ? `Remove bookmark for page ${currentPage.pageNumber}`
+                  : `Bookmark page ${currentPage.pageNumber}`
+              }
+              onClick={handleToggleBookmarkCurrentPage}
+              className={`inline-flex items-center justify-center ${
+                isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
+              } rounded-xl transition-colors shrink-0 cursor-pointer ${
+                isCurrentPageBookmarked
+                  ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-800 dark:text-amber-300 border border-amber-500/50'
+                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-700 dark:text-neutral-200'
+              }`}
+              title={
+                isCurrentPageBookmarked
+                  ? `Bookmarked page ${currentPage.pageNumber} (tap to remove)`
+                  : `Bookmark page ${currentPage.pageNumber}`
+              }
+            >
+              <Bookmark
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isCurrentPageBookmarked ? 'fill-current' : ''
+                }`}
+              />
+            </button>
+
+            {/* Study Drawer (Notes, Outline, Bookmarks) */}
+            <button
+              type="button"
+              aria-expanded={isStudyDrawerOpen}
+              aria-label={`Study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
+              onClick={() => {
+                setIsDocMenuOpen(false);
+                setIsToolsMenuOpen(false);
+                setIsSearchBarOpen(false);
+                setIsOverviewOpen(false);
+                setActiveSearchTarget(null);
+                setIsStudyDrawerOpen((prev) => !prev);
+              }}
+              className={`relative inline-flex items-center justify-center ${
+                isCompactLandscape ? 'w-7 h-7' : 'w-8 h-8'
+              } rounded-xl transition-colors shrink-0 cursor-pointer ${
+                isStudyDrawerOpen
+                  ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 border border-sky-500/40'
+                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-700 dark:text-neutral-200'
+              }`}
+              title="Study Drawer (Notes, Outline & Bookmarks)"
+            >
+              <NotebookText className="w-3.5 h-3.5 shrink-0" />
+              {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-sky-600 text-white text-[9px] font-bold leading-[14px] text-center"
+                >
+                  {currentDocHighlightsCount + currentDocBookmarksCount > 99
+                    ? '99+'
+                    : currentDocHighlightsCount + currentDocBookmarksCount}
+                </span>
+              )}
+            </button>
+
             {/* Yellow Underline quick toggle */}
             <button
               type="button"
@@ -1144,6 +1794,7 @@ export default function App() {
               onClick={() => {
                 setIsToolsMenuOpen(false);
                 setIsDocMenuOpen(false);
+                setIsStudyDrawerOpen(false);
                 setIsSearchBarOpen((prev) => {
                   if (prev) setActiveSearchTarget(null);
                   return !prev;
@@ -1199,6 +1850,7 @@ export default function App() {
                 setIsToolsMenuOpen(false);
                 setIsDocMenuOpen(false);
                 setIsSearchBarOpen(false);
+                setIsStudyDrawerOpen(false);
                 setActiveSearchTarget(null);
                 setIsImmersiveMode(true);
                 void syncBrowserFullscreen(true);
@@ -1232,6 +1884,7 @@ export default function App() {
               onClick={() => {
                 setIsDocMenuOpen(false);
                 setIsSearchBarOpen(false);
+                setIsStudyDrawerOpen(false);
                 setActiveSearchTarget(null);
                 setIsToolsMenuOpen((prev) => !prev);
               }}
@@ -1349,6 +2002,68 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            {/* 1-tap Bookmark current page */}
+            <button
+              type="button"
+              aria-pressed={isCurrentPageBookmarked}
+              aria-label={
+                isCurrentPageBookmarked
+                  ? `Remove bookmark for page ${currentPage.pageNumber}`
+                  : `Bookmark page ${currentPage.pageNumber}`
+              }
+              onClick={handleToggleBookmarkCurrentPage}
+              title={
+                isCurrentPageBookmarked
+                  ? `Bookmarked page ${currentPage.pageNumber} (click to remove)`
+                  : `Bookmark page ${currentPage.pageNumber}`
+              }
+              className={`p-1.5 xl:p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
+                isCurrentPageBookmarked
+                  ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-800 dark:text-amber-300 border border-amber-500/50'
+                  : 'text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
+              }`}
+            >
+              <Bookmark
+                className={`w-4 h-4 ${
+                  isCurrentPageBookmarked ? 'fill-current' : ''
+                }`}
+              />
+            </button>
+
+            {/* Study Drawer (Notes, Outline & Bookmarks) */}
+            <button
+              type="button"
+              aria-expanded={isStudyDrawerOpen}
+              aria-label={`Open study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
+              onClick={() => {
+                setIsDocMenuOpen(false);
+                setIsOverviewOpen(false);
+                setIsSearchBarOpen(false);
+                setActiveSearchTarget(null);
+                setIsStudyDrawerOpen((prev) => !prev);
+              }}
+              title="Study Drawer — Notes, Outline & Bookmarks"
+              className={`relative inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isStudyDrawerOpen
+                  ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 font-semibold border border-sky-500/40'
+                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100'
+              }`}
+            >
+              <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+              {!(env.isTablet && !env.isLandscape) && (
+                <span className="hidden xl:inline text-xs 2xl:text-[13px]">
+                  Study
+                </span>
+              )}
+              {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-sky-600/90 text-white text-[10px] font-mono-num font-bold leading-none">
+                  {currentDocHighlightsCount + currentDocBookmarksCount > 99
+                    ? '99+'
+                    : currentDocHighlightsCount + currentDocBookmarksCount}
+                </span>
+              )}
+            </button>
 
             {/* Subtle session reading timer for current document (isolated leaf component) */}
             {!(env.isTablet && !env.isLandscape) && (
@@ -1660,7 +2375,9 @@ export default function App() {
           isDocMenuOpen ||
           isToolsMenuOpen ||
           isSearchBarOpen ||
-          isOverviewOpen
+          isOverviewOpen ||
+          isStudyDrawerOpen ||
+          Boolean(exportFallbackPayload)
         }
       />
 
@@ -1846,6 +2563,27 @@ export default function App() {
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
+                onClick={() => {
+                  setIsToolsMenuOpen(false);
+                  setIsDocMenuOpen(false);
+                  setIsSearchBarOpen(false);
+                  setIsOverviewOpen(false);
+                  setActiveSearchTarget(null);
+                  setIsStudyDrawerOpen(true);
+                }}
+                className="col-span-2 min-h-[42px] w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-sky-500/15 dark:bg-sky-400/20 border border-sky-500/35 text-xs font-semibold text-sky-900 dark:text-sky-100 cursor-pointer"
+              >
+                <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span>Study Drawer (Notes, Outline &amp; Bookmarks)</span>
+                {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-mono-num font-bold leading-none">
+                    {currentDocHighlightsCount + currentDocBookmarksCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 aria-pressed={underlineMode}
                 onClick={() => setUnderlineMode((v) => !v)}
                 className={`min-h-[42px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
@@ -1874,7 +2612,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setIsToolsMenuOpen(false);
-                  handleExportNotesMarkdown();
+                  void handleExportNotesMarkdown();
                 }}
                 className="min-h-[42px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 cursor-pointer"
               >
@@ -1888,6 +2626,7 @@ export default function App() {
                   setIsToolsMenuOpen(false);
                   setIsDocMenuOpen(false);
                   setIsSearchBarOpen(false);
+                  setIsStudyDrawerOpen(false);
                   setIsOverviewOpen(false);
                   setIsImmersiveMode(true);
                   void syncBrowserFullscreen(true);
@@ -1916,7 +2655,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating Modal for PDF Library, Folders, Thumbnails, and Deletion */}
+      {/* Floating Modal for PDF Library, Folders, Thumbnails, Backup/Restore, and Deletion */}
       {isDocMenuOpen && (
         <div
           role="dialog"
@@ -1937,6 +2676,8 @@ export default function App() {
               setMovingDocId(null);
               setConfirmDeleteDocId(null);
               setIsCreatingFolder(false);
+              setRenamingDocId(null);
+              setRenamingTitle('');
             }}
           />
 
@@ -1947,17 +2688,37 @@ export default function App() {
                 ? 'max-w-[540px]'
                 : env.isPhone
                   ? 'max-w-[390px]'
-                  : 'max-w-[430px]'
-            } max-h-[calc(100dvh-6rem)] bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col text-black dark:text-white animate-in fade-in zoom-in-95 duration-150`}
+                  : 'max-w-[440px]'
+            } max-h-[calc(100dvh-6rem)] border rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150 ${
+              isSepia
+                ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
+                : 'bg-white dark:bg-black border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
+            }`}
           >
             {/* Modal Header */}
-            <div className="p-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 bg-neutral-50 dark:bg-neutral-900">
+            <div
+              className={`p-3 border-b flex items-center justify-between gap-2 ${
+                isSepia
+                  ? 'border-[#E4D5B7] bg-[#F4EEDC]'
+                  : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900'
+              }`}
+            >
               <div className="flex items-center gap-2 min-w-0">
                 <Folder className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span className="font-semibold text-xs text-black dark:text-white truncate">
+                <span
+                  className={`font-semibold text-xs truncate ${
+                    isSepia ? 'text-[#2F2418]' : 'text-black dark:text-white'
+                  }`}
+                >
                   My PDFs &amp; Folders
                 </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200 font-mono-num font-semibold shrink-0">
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono-num font-semibold shrink-0 ${
+                    isSepia
+                      ? 'bg-[#E4D5B7]/80 text-[#4A3823]'
+                      : 'bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200'
+                  }`}
+                >
                   {documents.length}
                 </span>
               </div>
@@ -1965,7 +2726,11 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setIsCreatingFolder((prev) => !prev)}
-                  className="flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 px-2 py-1 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-950/50 transition-colors cursor-pointer"
+                  className={`flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'text-[#5A4228] hover:bg-[#E4D5B7]/60'
+                      : 'text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/50'
+                  }`}
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>New folder</span>
@@ -1979,17 +2744,97 @@ export default function App() {
                     setMovingDocId(null);
                     setConfirmDeleteDocId(null);
                     setIsCreatingFolder(false);
+                    setRenamingDocId(null);
+                    setRenamingTitle('');
                   }}
-                  className="p-1.5 rounded-lg text-neutral-500 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-200/70 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'text-[#6A543B] hover:text-[#2F2418] hover:bg-[#E4D5B7]/60'
+                      : 'text-neutral-500 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-200/70 dark:hover:bg-neutral-800'
+                  }`}
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
+            {/* Search / Filter & Sort Controls */}
+            <div
+              className={`px-2.5 py-2 border-b flex items-center gap-1.5 ${
+                isSepia
+                  ? 'border-[#E4D5B7] bg-[#F4EEDC]/70'
+                  : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/60'
+              }`}
+            >
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className={`w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none ${
+                    isSepia ? 'text-[#7A6246]' : 'text-neutral-400'
+                  }`}
+                />
+                <input
+                  type="text"
+                  aria-label="Filter library documents"
+                  placeholder="Filter PDFs or folders…"
+                  value={libraryQuery}
+                  onChange={(e) => setLibraryQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && libraryQuery) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setLibraryQuery('');
+                    }
+                  }}
+                  className={`w-full pl-7 pr-6 py-1 text-xs rounded-lg border focus:outline-none focus:ring-1 focus:ring-sky-500 ${
+                    isSepia
+                      ? 'border-[#D9C7A3] bg-[#FDF9F0] text-[#2F2418] placeholder:text-[#8A7153]'
+                      : 'border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-black dark:text-white placeholder:text-neutral-400'
+                  }`}
+                />
+                {libraryQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear library filter"
+                    onClick={() => setLibraryQuery('')}
+                    className={`absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer ${
+                      isSepia
+                        ? 'text-[#7A6246] hover:text-[#2F2418]'
+                        : 'text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200'
+                    }`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <select
+                aria-label="Sort library documents"
+                value={librarySort}
+                onChange={(e) =>
+                  setLibrarySort(
+                    e.target.value as 'recent' | 'title' | 'pages'
+                  )
+                }
+                className={`px-2 py-1 text-[11px] font-medium rounded-lg border focus:outline-none focus:ring-1 focus:ring-sky-500 cursor-pointer shrink-0 ${
+                  isSepia
+                    ? 'border-[#D9C7A3] bg-[#FDF9F0] text-[#2F2418]'
+                    : 'border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-800 dark:text-neutral-100'
+                }`}
+              >
+                <option value="recent">Recent</option>
+                <option value="title">Title</option>
+                <option value="pages">Pages</option>
+              </select>
+            </div>
+
             {/* Inline form to create folder */}
             {isCreatingFolder && (
-              <div className="p-2.5 border-b border-neutral-200 dark:border-neutral-800 bg-sky-50/50 dark:bg-sky-950/20 flex items-center gap-1.5">
+              <div
+                className={`p-2.5 border-b flex items-center gap-1.5 ${
+                  isSepia
+                    ? 'border-[#E4D5B7] bg-[#EAE0C8]/60'
+                    : 'border-neutral-200 dark:border-neutral-800 bg-sky-50/50 dark:bg-sky-950/20'
+                }`}
+              >
                 <input
                   type="text"
                   autoFocus
@@ -1998,10 +2843,22 @@ export default function App() {
                   value={newFolderName}
                   onChange={(e) => setNewFolderName(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleCreateFolder();
-                    if (e.key === 'Escape') setIsCreatingFolder(false);
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleCreateFolder();
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setIsCreatingFolder(false);
+                    }
                   }}
-                  className="flex-1 min-w-0 px-2.5 py-1 text-xs rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-black dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  className={`flex-1 min-w-0 px-2.5 py-1 text-xs rounded-lg border focus:outline-none focus:ring-1 focus:ring-sky-500 ${
+                    isSepia
+                      ? 'border-[#C9B38A] bg-[#FDF9F0] text-[#2F2418]'
+                      : 'border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-black dark:text-white'
+                  }`}
                 />
                 <button
                   type="button"
@@ -2015,7 +2872,11 @@ export default function App() {
                   type="button"
                   aria-label="Cancel folder creation"
                   onClick={() => setIsCreatingFolder(false)}
-                  className="p-1 rounded-lg text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'text-[#6A543B] hover:bg-[#E4D5B7]'
+                      : 'text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800'
+                  }`}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -2023,30 +2884,67 @@ export default function App() {
             )}
 
             {/* Scrollable folder & PDF list */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3 divide-y divide-neutral-100 dark:divide-neutral-800/60">
-              {allFolderList.length === 0 && (
-                <div className="px-3 py-2 text-center text-[11px] text-neutral-400 dark:text-neutral-500">
+            <div
+              className={`flex-1 min-h-0 overflow-y-auto p-2 space-y-3 divide-y ${
+                isSepia
+                  ? 'divide-[#E4D5B7]/60'
+                  : 'divide-neutral-100 dark:divide-neutral-800/60'
+              }`}
+            >
+              {allFolderList.length === 0 && !libraryQuery.trim() && (
+                <div
+                  className={`px-3 py-2 text-center text-[11px] ${
+                    isSepia
+                      ? 'text-[#7A6246]'
+                      : 'text-neutral-400 dark:text-neutral-500'
+                  }`}
+                >
                   No folders yet. Click <strong>New folder</strong> above to organize PDFs.
                 </div>
               )}
 
+              {libraryQuery.trim() && filteredSortedDocuments.length === 0 && (
+                <div
+                  className={`px-3 py-6 text-center text-xs ${
+                    isSepia
+                      ? 'text-[#7A6246]'
+                      : 'text-neutral-500 dark:text-neutral-400'
+                  }`}
+                >
+                  No PDFs or folders match &ldquo;{libraryQuery.trim()}&rdquo;.
+                </div>
+              )}
+
               {allFolderList.map((folderName) => {
-                const folderDocs = documents.filter(
+                const folderDocs = filteredSortedDocuments.filter(
                   (d) => d.folderName === folderName
                 );
+                if (libraryQuery.trim() && folderDocs.length === 0) {
+                  return null;
+                }
                 return (
                   <div key={folderName} className="pt-2 first:pt-0 space-y-1.5">
-                    <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-neutral-600 dark:text-neutral-400">
+                    <div
+                      className={`flex items-center justify-between px-2 py-1 text-[11px] font-semibold ${
+                        isSepia
+                          ? 'text-[#5A4228]'
+                          : 'text-neutral-600 dark:text-neutral-400'
+                      }`}
+                    >
                       <div className="flex items-center gap-1.5 truncate">
                         <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                         <span className="truncate">{folderName}</span>
-                        <span className="text-[10px] text-neutral-400 font-normal font-mono-num">
+                        <span
+                          className={`text-[10px] font-normal font-mono-num ${
+                            isSepia ? 'text-[#7A6246]' : 'text-neutral-400'
+                          }`}
+                        >
                           ({folderDocs.length})
                         </span>
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleDeleteFolder(folderName)}
+                        onClick={() => void handleDeleteFolder(folderName)}
                         aria-label={`Delete folder ${folderName}`}
                         title={`Delete folder "${folderName}"`}
                         className="p-1 rounded text-neutral-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
@@ -2056,7 +2954,13 @@ export default function App() {
                     </div>
 
                     {folderDocs.length === 0 ? (
-                      <div className="px-3 py-1.5 text-[11px] text-neutral-400 dark:text-neutral-500 italic">
+                      <div
+                        className={`px-3 py-1.5 text-[11px] italic ${
+                          isSepia
+                            ? 'text-[#8A7153]'
+                            : 'text-neutral-400 dark:text-neutral-500'
+                        }`}
+                      >
                         No PDFs in this folder yet
                       </div>
                     ) : (
@@ -2069,12 +2973,19 @@ export default function App() {
               })}
 
               {(() => {
-                const unorganizedDocs = documents.filter((d) => !d.folderName);
-                if (unorganizedDocs.length === 0 && allFolderList.length > 0)
-                  return null;
+                const unorganizedDocs = filteredSortedDocuments.filter(
+                  (d) => !d.folderName
+                );
+                if (unorganizedDocs.length === 0) return null;
                 return (
                   <div className="pt-2 first:pt-0 space-y-1.5">
-                    <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                    <div
+                      className={`flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold ${
+                        isSepia
+                          ? 'text-[#5A4228]'
+                          : 'text-neutral-500 dark:text-neutral-400'
+                      }`}
+                    >
                       <BookOpen className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
                       <span>
                         {allFolderList.length > 0 ? 'Other PDFs' : 'All PDFs'}
@@ -2091,31 +3002,81 @@ export default function App() {
               })()}
             </div>
 
-            {/* Footer to upload new PDF or export local Markdown notes */}
-            <div className="p-2.5 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  fileInputRef.current?.click();
-                  setIsDocMenuOpen(false);
-                }}
-                className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-semibold text-xs transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span>Upload PDF</span>
-              </button>
+            {/* Footer to upload PDF, export notes, and Backup/Restore workspace JSON */}
+            <div
+              className={`p-2.5 border-t space-y-2 ${
+                isSepia
+                  ? 'border-[#E4D5B7] bg-[#F4EEDC]'
+                  : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900'
+              }`}
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    fileInputRef.current?.click();
+                    setIsDocMenuOpen(false);
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-semibold text-xs transition-colors cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>Upload PDF</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsDocMenuOpen(false);
-                  handleExportNotesMarkdown();
-                }}
-                className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100 font-semibold text-xs transition-colors cursor-pointer"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDocMenuOpen(false);
+                    void handleExportNotesMarkdown();
+                  }}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border font-semibold text-xs transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#2F2418]'
+                      : 'bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
+                  }`}
+                >
+                  <FileDown className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>Export Notes (.md)</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleExportWorkspaceBackup()}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#4A3823]'
+                      : 'bg-white dark:bg-neutral-800/80 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5 shrink-0" />
+                  <span>Backup (.json)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => backupInputRef.current?.click()}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#4A3823]'
+                      : 'bg-white dark:bg-neutral-800/80 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
+                  }`}
+                >
+                  <ArchiveRestore className="w-3.5 h-3.5 shrink-0" />
+                  <span>Restore (.json)</span>
+                </button>
+              </div>
+
+              <p
+                className={`text-[10px] text-center leading-snug ${
+                  isSepia
+                    ? 'text-[#7A6246]'
+                    : 'text-neutral-500 dark:text-neutral-400'
+                }`}
               >
-                <FileDown className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Export Notes (.md)</span>
-              </button>
+                Saves text, layout, folders, bookmarks &amp; annotations (not raw PDF files).
+              </p>
             </div>
           </div>
         </div>
@@ -2129,9 +3090,49 @@ export default function App() {
           setActiveSearchTarget(null);
         }}
         currentDocument={currentDocument}
+        documents={documents}
+        highlights={highlights}
+        readerTheme={readerTheme}
         onNavigateToResult={handleNavigateToSearchResult}
         onClearSearch={handleClearSearch}
       />
+
+      {/* Persistent Multi-File Upload Progress Banner */}
+      {uploadProgress && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            bottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isPhoneBar ? 16 : 22)}px)`,
+            left: 'calc(var(--sal) + 1rem)',
+          }}
+          className={`fixed z-50 flex items-center gap-2.5 max-w-[calc(100vw-2rem)] sm:max-w-sm px-3.5 py-2.5 rounded-xl backdrop-blur-md shadow-xl border text-xs font-medium ${
+            isSepia
+              ? 'bg-[#FDF9F0]/95 border-[#D9C7A3] text-[#2F2418]'
+              : 'bg-white/95 dark:bg-neutral-900/95 border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100'
+          }`}
+        >
+          <Loader2 className="w-4 h-4 text-sky-600 dark:text-sky-400 animate-spin shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate font-semibold">
+              Importing {uploadProgress.current}/{uploadProgress.total}:{' '}
+              {uploadProgress.fileName}
+            </div>
+            <div
+              className={`h-1 mt-1 rounded-full overflow-hidden ${
+                isSepia ? 'bg-[#E4D5B7]' : 'bg-neutral-200 dark:bg-neutral-700'
+              }`}
+            >
+              <div
+                className="h-full bg-sky-600 dark:bg-sky-400 transition-all duration-300"
+                style={{
+                  width: `${Math.round((uploadProgress.current / uploadProgress.total) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Global Toast */}
       {toastMessage && (
@@ -2154,10 +3155,10 @@ export default function App() {
       <main className="flex-1 min-h-0 w-full flex overflow-hidden relative">
         <section className="flex-1 min-w-0 h-full min-h-0 overflow-hidden flex flex-col relative">
           <PDFReaderPane
-            documents={documents}
             currentDocument={currentDocument}
             currentPageNumber={currentPage.pageNumber}
             pageJumpRequest={pageJumpRequest}
+            paragraphJumpRequest={paragraphJumpRequest}
             onSelectPage={handleSelectPage}
             highlights={highlights}
             onAddHighlight={handleAddHighlight}
@@ -2175,17 +3176,70 @@ export default function App() {
               isDocMenuOpen ||
               isToolsMenuOpen ||
               isSearchBarOpen ||
-              isOverviewOpen
+              isOverviewOpen ||
+              isStudyDrawerOpen ||
+              Boolean(exportFallbackPayload)
             }
             onUpdateDocumentPage={handleUpdateDocumentPage}
             onShowToast={showToast}
+            onRegisterBackHandler={handleRegisterBackHandler}
           />
         </section>
       </main>
 
+      {/* Unified 3-Tab Study Drawer (Notes, Outline, Bookmarks) */}
+      <StudyDrawer
+        isOpen={isStudyDrawerOpen}
+        activeTab={studyDrawerTab}
+        onTabChange={setStudyDrawerTab}
+        onClose={() => setIsStudyDrawerOpen(false)}
+        currentDocument={currentDocument}
+        currentPageNumber={currentPage.pageNumber}
+        readerTheme={readerTheme}
+        highlights={highlights}
+        bookmarks={bookmarks}
+        onJumpToPage={(pageNumber, paragraphId) => {
+          setCurrentPageNumber(pageNumber);
+          setPageJumpRequest((prev) => ({
+            pageNumber,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+          if (paragraphId) {
+            setParagraphJumpRequest((prev) => ({
+              pageNumber,
+              paragraphId,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+          }
+          if (isPhoneBar) {
+            setIsStudyDrawerOpen(false);
+          }
+        }}
+        onUpdateHighlightNote={handleUpdateHighlightNote}
+        onDeleteHighlight={handleDeleteHighlight}
+        onToggleBookmarkCurrentPage={handleToggleBookmarkCurrentPage}
+        onUpdateBookmarkLabel={handleUpdateBookmarkLabel}
+        onDeleteBookmark={handleDeleteBookmark}
+        onExportNotesMarkdown={() => {
+          void handleExportNotesMarkdown();
+        }}
+        onCopyNotesMarkdown={() => {
+          void handleCopyNotesMarkdown();
+        }}
+      />
+
+      {/* Android-Safe Export Fallback Sheet */}
+      <ExportFallbackModal
+        payload={exportFallbackPayload}
+        readerTheme={readerTheme}
+        onClose={() => setExportFallbackPayload(null)}
+        onShowToast={showToast}
+      />
+
       {/* Keyboard Shortcuts Overview Dialog */}
       <ShortcutsOverviewDialog
         isOpen={isOverviewOpen}
+        readerTheme={readerTheme}
         onClose={() => setIsOverviewOpen(false)}
       />
     </div>

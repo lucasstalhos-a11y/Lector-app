@@ -36,13 +36,14 @@ export function PWAInstallButton({
     if (!showGuide) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setShowGuide(false);
-        dismissInstallBox('dismissed');
       }
     };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [showGuide, dismissInstallBox]);
+    window.addEventListener('keydown', handleKey, true);
+    return () => window.removeEventListener('keydown', handleKey, true);
+  }, [showGuide]);
 
   if (!shouldShowBox && !showGuide) return null;
 
@@ -66,8 +67,8 @@ export function PWAInstallButton({
           aria-label="Download app"
           aria-hidden={isHidden}
           style={{
-            bottom: `calc(env(safe-area-inset-bottom, 0px) + ${resolvedBottomOffsetPx}px)`,
-            left: 'calc(env(safe-area-inset-left, 0px) + 0.75rem)',
+            bottom: `calc(var(--sab) + ${resolvedBottomOffsetPx}px)`,
+            left: 'calc(var(--sal) + 0.75rem)',
           }}
           className={`fixed z-30 max-w-[calc(100vw-1.5rem)] transition-all duration-300 ${
             isHidden

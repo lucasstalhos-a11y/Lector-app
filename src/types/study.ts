@@ -110,6 +110,24 @@ export interface GlossaryTerm {
   createdAt: string;
 }
 
+export interface PageBookmark {
+  id: string;
+  documentId: string;
+  pageNumber: number;
+  label?: string;
+  snippet?: string;
+  createdAt: string;
+}
+
+export interface PdfOutlineItem {
+  id: string;
+  title: string;
+  pageNumber: number;
+  level: number;
+  paragraphId?: string;
+  source: 'pdf-outline' | 'headings';
+}
+
 export type SearchMatchType = 'text' | 'ocr' | 'metadata' | 'annotation';
 
 export interface SearchFilterOptions {

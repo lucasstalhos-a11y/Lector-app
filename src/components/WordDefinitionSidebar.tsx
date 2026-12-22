@@ -501,7 +501,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
     }
   > = {
     en: {
-      asideAria: 'WordDefinitionSidebar: AI Definition & Contextual Examples',
+      asideAria: 'AI Definition & Contextual Examples',
       baseLabel: 'base: ',
       transPrefix: 'tr: ',
       switchAria: 'Switch explanation language (SV / EN / IT / ES)',
@@ -512,7 +512,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       playFrom: `Play audio from "${cleanWord}"`,
     },
     sv: {
-      asideAria: 'WordDefinitionSidebar: AI-definition & kontextuella exempel',
+      asideAria: 'AI-definition & kontextuella exempel',
       baseLabel: 'grundform: ',
       transPrefix: 'en: ',
       switchAria: 'Växla förklaringsspråk (SV / EN / IT / ES)',
@@ -523,7 +523,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       playFrom: `Spela upp ljud från "${cleanWord}"`,
     },
     it: {
-      asideAria: 'WordDefinitionSidebar: Definizione AI ed esempi contestuali',
+      asideAria: 'Definizione AI ed esempi contestuali',
       baseLabel: 'forma base: ',
       transPrefix: 'en: ',
       switchAria: 'Cambia lingua spiegazione (SV / EN / IT / ES)',
@@ -534,7 +534,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       playFrom: `Riproduci audio da "${cleanWord}"`,
     },
     es: {
-      asideAria: 'WordDefinitionSidebar: Definición IA y ejemplos contextuales',
+      asideAria: 'Definición IA y ejemplos contextuales',
       baseLabel: 'lema: ',
       transPrefix: 'en: ',
       switchAria: 'Cambiar idioma de explicación (SV / EN / IT / ES)',
@@ -594,10 +594,11 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
             maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
           };
 
-  const sidebarThemeClass =
-    readerTheme === 'sepia'
-      ? 'bg-[#FDF9F0] text-[#3A2E21] border-[#E4D5B7]'
-      : 'bg-white dark:bg-black text-black dark:text-white border-neutral-200 dark:border-neutral-800';
+  const isSepia = readerTheme === 'sepia';
+
+  const sidebarThemeClass = isSepia
+    ? 'bg-[#FDF9F0] text-[#2F2418] border-[#E4D5B7]'
+    : 'bg-white dark:bg-black text-black dark:text-white border-neutral-200 dark:border-neutral-800';
 
   return (
     <aside
@@ -613,7 +614,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
         className={`${
           isCompactLandscape ? 'px-3.5 pt-2.5 pb-2' : 'px-5 pt-4 pb-3.5'
         } border-b ${
-          readerTheme === 'sepia'
+          isSepia
             ? 'border-[#E8DBC0]'
             : 'border-neutral-100 dark:border-neutral-800/80'
         } shrink-0`}
@@ -623,18 +624,32 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
             <h3
               className={`font-display ${
                 isCompactLandscape ? 'text-base' : 'text-xl'
-              } font-bold tracking-tight text-black dark:text-white leading-tight break-words`}
+              } font-bold tracking-tight ${
+                isSepia ? 'text-[#2F2418]' : 'text-black dark:text-white'
+              } leading-tight break-words`}
             >
               {cleanWord}
             </h3>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <p
+              className={`text-xs ${
+                isSepia
+                  ? 'text-[#6B5740]'
+                  : 'text-neutral-500 dark:text-neutral-400'
+              } mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5`}
+            >
               <span>{displayPos}</span>
               {displayLemma.toLowerCase() !== cleanWord.toLowerCase() && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span>
                     {labels.baseLabel}
-                    <span className="text-neutral-700 dark:text-neutral-300 font-medium">
+                    <span
+                      className={`${
+                        isSepia
+                          ? 'text-[#2F2418]'
+                          : 'text-neutral-700 dark:text-neutral-300'
+                      } font-medium`}
+                    >
                       {displayLemma}
                     </span>
                   </span>
@@ -657,7 +672,11 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
               role="group"
               aria-label={labels.switchAria}
               title={labels.switchAria}
-              className="inline-flex items-center rounded-lg bg-neutral-100 dark:bg-neutral-900 p-0.5 text-[10px] font-semibold"
+              className={`inline-flex items-center rounded-lg p-0.5 text-[10px] font-semibold ${
+                isSepia
+                  ? 'bg-[#EFE5CE]'
+                  : 'bg-neutral-100 dark:bg-neutral-900'
+              }`}
             >
               {langOptions.map((opt) => (
                 <button
@@ -670,8 +689,12 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
                     env.layout.isTouchFriendly ? 'px-2 py-1' : 'px-1.5 py-0.5'
                   } rounded-md cursor-pointer transition-colors ${
                     displayLang === opt.code
-                      ? 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
-                      : 'text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white'
+                      ? isSepia
+                        ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
+                        : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
+                      : isSepia
+                        ? 'text-[#6B5740] hover:text-[#2F2418]'
+                        : 'text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white'
                   }`}
                 >
                   {opt.label}
@@ -686,7 +709,11 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
               title={labels.closeTitle}
               className={`${
                 env.layout.isTouchFriendly ? 'p-2' : 'p-1'
-              } rounded-lg text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 cursor-pointer transition-colors`}
+              } rounded-lg cursor-pointer transition-colors ${
+                isSepia
+                  ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
+                  : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
+              }`}
             >
               <X className="w-4 h-4" />
             </button>
@@ -704,13 +731,49 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
           <div className="space-y-4 py-1" aria-busy="true" aria-live="polite">
             <span className="sr-only">{labels.fetching}</span>
             <div className="space-y-2 animate-pulse">
-              <div className="h-3.5 w-full bg-neutral-200/70 dark:bg-neutral-800 rounded" />
-              <div className="h-3.5 w-11/12 bg-neutral-200/70 dark:bg-neutral-800 rounded" />
-              <div className="h-3.5 w-2/3 bg-neutral-200/70 dark:bg-neutral-800 rounded" />
+              <div
+                className={`h-3.5 w-full rounded ${
+                  isSepia
+                    ? 'bg-[#E8DBC0]'
+                    : 'bg-neutral-200/70 dark:bg-neutral-800'
+                }`}
+              />
+              <div
+                className={`h-3.5 w-11/12 rounded ${
+                  isSepia
+                    ? 'bg-[#E8DBC0]'
+                    : 'bg-neutral-200/70 dark:bg-neutral-800'
+                }`}
+              />
+              <div
+                className={`h-3.5 w-2/3 rounded ${
+                  isSepia
+                    ? 'bg-[#E8DBC0]'
+                    : 'bg-neutral-200/70 dark:bg-neutral-800'
+                }`}
+              />
             </div>
-            <div className="h-3 w-1/2 bg-neutral-200/50 dark:bg-neutral-800/70 rounded animate-pulse" />
-            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80">
-              <div className="h-8 w-full bg-neutral-100 dark:bg-neutral-900 rounded-xl animate-pulse" />
+            <div
+              className={`h-3 w-1/2 rounded animate-pulse ${
+                isSepia
+                  ? 'bg-[#EFE5CE]'
+                  : 'bg-neutral-200/50 dark:bg-neutral-800/70'
+              }`}
+            />
+            <div
+              className={`pt-3 border-t ${
+                isSepia
+                  ? 'border-[#E8DBC0]'
+                  : 'border-neutral-100 dark:border-neutral-800/80'
+              }`}
+            >
+              <div
+                className={`h-8 w-full rounded-xl animate-pulse ${
+                  isSepia
+                    ? 'bg-[#EFE5CE]'
+                    : 'bg-neutral-100 dark:bg-neutral-900'
+                }`}
+              />
             </div>
           </div>
         ) : (
@@ -726,13 +789,29 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
                 </p>
               )}
 
-              <p className="text-[17px] leading-[1.55] font-medium tracking-[-0.01em] text-black dark:text-white">
+              <p
+                className={`text-[17px] leading-[1.55] font-medium tracking-[-0.01em] ${
+                  isSepia ? 'text-[#2F2418]' : 'text-black dark:text-white'
+                }`}
+              >
                 {explanation.meaning}
               </p>
 
               {explanation.synonyms.length > 0 && (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  <span className="font-medium text-neutral-700 dark:text-neutral-300 mr-1.5">
+                <p
+                  className={`text-xs leading-relaxed ${
+                    isSepia
+                      ? 'text-[#6B5740]'
+                      : 'text-neutral-500 dark:text-neutral-400'
+                  }`}
+                >
+                  <span
+                    className={`font-medium mr-1.5 ${
+                      isSepia
+                        ? 'text-[#2F2418]'
+                        : 'text-neutral-700 dark:text-neutral-300'
+                    }`}
+                  >
                     {labels.similar}
                   </span>
                   {explanation.synonyms.join(' · ')}
@@ -740,7 +819,13 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
               )}
 
               {explanation.sourceUrl && (
-                <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                <p
+                  className={`text-[11px] ${
+                    isSepia
+                      ? 'text-[#6B5740]'
+                      : 'text-neutral-400 dark:text-neutral-500'
+                  }`}
+                >
                   <a
                     href={explanation.sourceUrl}
                     target="_blank"
@@ -756,13 +841,23 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
             </div>
 
             {/* Spela upp härifrån-knapp */}
-            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80">
+            <div
+              className={`pt-3 border-t ${
+                isSepia
+                  ? 'border-[#E8DBC0]'
+                  : 'border-neutral-100 dark:border-neutral-800/80'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() =>
                   onPlayFromWord(target.paragraphId, target.wordIdx)
                 }
-                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100 text-xs font-medium cursor-pointer transition-colors"
+                className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                  isSepia
+                    ? 'bg-[#EFE5CE] hover:bg-[#E5D7B8] text-[#2F2418]'
+                    : 'bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100'
+                }`}
               >
                 <Play className="w-3.5 h-3.5 fill-current text-sky-600 dark:text-sky-400 shrink-0" />
                 <span className="truncate">{labels.playFrom}</span>

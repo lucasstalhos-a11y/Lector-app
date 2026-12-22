@@ -344,9 +344,12 @@ export function getDocumentThumbnail(doc: StudyDocument): string {
 }
 
 
-export async function parseUploadedPdfFile(file: File): Promise<StudyDocument> {
+export async function parseUploadedPdfFile(
+  file: File,
+  options?: { onBinaryStorageWarning?: (fileName: string) => void }
+): Promise<StudyDocument> {
   const now = new Date().toISOString();
-  const docId = `doc-${Date.now()}`;
+  const docId = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const isPlainTextFile =
     /\.(txt|md)$/i.test(file.name) ||
     file.type === 'text/plain' ||
@@ -403,7 +406,10 @@ export async function parseUploadedPdfFile(file: File): Promise<StudyDocument> {
     }
 
     memoryPdfBinaryCache.set(docId, cachedCopy);
-    void savePdfBinaryToDb(docId, cachedCopy);
+    const binarySaved = await savePdfBinaryToDb(docId, cachedCopy);
+    if (!binarySaved) {
+      options?.onBinaryStorageWarning?.(file.name);
+    }
 
     let thumbnailDataUrl: string | undefined;
 
@@ -624,7 +630,8 @@ async function detectDocumentTwoUpHintFromPdf(
  * corner page-number filtering), preserving title, folder, Drive links, and OCR notes.
  */
 export async function reextractStoredPdfLayout(
-  doc: StudyDocument
+  doc: StudyDocument,
+  options?: { shouldAbortSave?: () => boolean }
 ): Promise<StudyDocument | null> {
   if (doc.layoutEngineVersion === CURRENT_PDF_LAYOUT_VERSION) return null;
   if (doc.courseCode === 'TEXT') return null;
@@ -649,6 +656,7 @@ export async function reextractStoredPdfLayout(
 
     const pages: StudyPage[] = [];
     for (let i = 1; i <= pdf.numPages; i++) {
+      if (options?.shouldAbortSave?.()) return null;
       const page = await pdf.getPage(i);
       const prevPage = existingByPage.get(i);
       try {
@@ -726,6 +734,7 @@ export async function reextractStoredPdfLayout(
       layoutEngineVersion: CURRENT_PDF_LAYOUT_VERSION,
     };
 
+    if (options?.shouldAbortSave?.()) return null;
     await saveDocumentToDb(upgraded);
     return upgraded;
   } catch {
