@@ -156,7 +156,7 @@ jobs:
         run: |
           mkdir -p ios/build/ipa/Payload release-assets
           cp -R ios/build/Lector.xcarchive/Products/Applications/App.app ios/build/ipa/Payload/
-          (cd ios/build/ipa && zip -qry ../../release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-ios-unsigned.ipa Payload)
+          (cd ios/build/ipa && zip -qry ../../../release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-ios-unsigned.ipa Payload)
           ls -lh release-assets/Lector-v${{ env.LECTOR_RELEASE_VERSION }}-ios-unsigned.ipa
 
       - name: Upload iOS artifact
