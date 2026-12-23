@@ -25,6 +25,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(LectorUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         enableEdgeToEdgeDisplay();
         installEdgeToEdgeInsetForwarder();

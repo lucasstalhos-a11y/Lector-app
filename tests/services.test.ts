@@ -4725,4 +4725,123 @@ test('Mobile Reader Utils: popover bounds clamping, page scrubbing, tap immersio
   assert.equal(shouldDismissSheetSwipe(36, 0.55), true);
 });
 
+test('App Updater: version comparison, release highlight extraction, asset selection, throttling, and skip check', async () => {
+  const {
+    parseVersionTuple,
+    compareVersions,
+    isNewerVersion,
+    extractReleaseHighlights,
+    selectReleaseAssetsForPlatform,
+    shouldAutoCheckForUpdates,
+    isVersionSkipped,
+    UPDATE_CHECK_INTERVAL_MS,
+  } = await import('../src/services/appUpdater.ts');
+
+  // 1. Version parsing & comparison (including mixed precision & prefixes)
+  assert.deepEqual(parseVersionTuple('v1.13.0'), [1, 13]);
+  assert.deepEqual(parseVersionTuple('Lector v1.14.2'), [1, 14, 2]);
+  assert.equal(compareVersions('1.13', '1.13.0'), 0);
+  assert.equal(compareVersions('v1.14', '1.13.0'), 1);
+  assert.equal(compareVersions('1.12.9', '1.13.0'), -1);
+  assert.equal(compareVersions('1.13.1', '1.13'), 1);
+  assert.equal(isNewerVersion('v1.14', '1.13.0'), true);
+  assert.equal(isNewerVersion('v1.13', '1.13.0'), false);
+  assert.equal(isNewerVersion('v1.12', '1.13.0'), false);
+
+  // 2. Release highlights strip markdown and omit Downloads by Platform
+  const sampleBody = `## Lector v1.14 — What's new
+
+### What's New
+- **Faster PDF Search:** Improved \`search\` ranking for long papers.
+- **Better Touch Zoom:** Smoother pinch gestures on tablets.
+- **Bug Fix:** Resolved [crash](https://example.com) on reopen.
+- Fourth item should be omitted when maxItems is 3.
+
+### Downloads by Platform
+- **Android:** \`Lector-v1.14-android.apk\`
+- **Windows:** \`Lector-v1.14-win-setup.exe\`
+`;
+  const highlights = extractReleaseHighlights(sampleBody, 3);
+  assert.equal(highlights.length, 3);
+  assert.equal(
+    highlights[0],
+    'Faster PDF Search: Improved search ranking for long papers.'
+  );
+  assert.equal(
+    highlights[1],
+    'Better Touch Zoom: Smoother pinch gestures on tablets.'
+  );
+  assert.equal(
+    highlights[2],
+    'Bug Fix: Resolved crash on reopen.'
+  );
+
+  // 3. Asset selection per platform (ignoring insecure http URLs)
+  const sampleAssets = [
+    {
+      name: 'Lector-v1.14-android.apk',
+      browser_download_url: 'https://github.com/org/repo/releases/download/v1.14/Lector-v1.14-android.apk',
+    },
+    {
+      name: 'Lector-v1.14-win-setup.exe',
+      browser_download_url: 'https://github.com/org/repo/releases/download/v1.14/Lector-v1.14-win-setup.exe',
+    },
+    {
+      name: 'Lector-v1.14-win-portable.exe',
+      browser_download_url: 'https://github.com/org/repo/releases/download/v1.14/Lector-v1.14-win-portable.exe',
+    },
+    {
+      name: 'Lector-v1.14-linux.AppImage',
+      browser_download_url: 'https://github.com/org/repo/releases/download/v1.14/Lector-v1.14-linux.AppImage',
+    },
+    {
+      name: 'Lector-v1.14-linux.deb',
+      browser_download_url: 'https://github.com/org/repo/releases/download/v1.14/Lector-v1.14-linux.deb',
+    },
+  ];
+
+  const androidAssets = selectReleaseAssetsForPlatform(sampleAssets, 'android');
+  assert.equal(androidAssets.primary?.name, 'Lector-v1.14-android.apk');
+  assert.equal(androidAssets.alternate, undefined);
+
+  const winAssets = selectReleaseAssetsForPlatform(sampleAssets, 'windows');
+  assert.equal(winAssets.primary?.name, 'Lector-v1.14-win-setup.exe');
+  assert.equal(winAssets.alternate?.name, 'Lector-v1.14-win-portable.exe');
+
+  const linuxAssets = selectReleaseAssetsForPlatform(sampleAssets, 'linux');
+  assert.equal(linuxAssets.primary?.name, 'Lector-v1.14-linux.AppImage');
+  assert.equal(linuxAssets.alternate?.name, 'Lector-v1.14-linux.deb');
+
+  const webAssets = selectReleaseAssetsForPlatform(sampleAssets, 'web');
+  assert.equal(webAssets.primary, undefined);
+  assert.equal(webAssets.alternate, undefined);
+
+  // Rejects non-HTTPS asset URLs
+  assert.equal(
+    selectReleaseAssetsForPlatform(
+      [{ name: 'bad.apk', browser_download_url: 'http://example.com/bad.apk' }],
+      'android'
+    ).primary,
+    undefined
+  );
+
+  // 4. Throttling & skip-version matching
+  const now = 1_700_000_000_000;
+  assert.equal(shouldAutoCheckForUpdates(null, now), true);
+  assert.equal(
+    shouldAutoCheckForUpdates(now - UPDATE_CHECK_INTERVAL_MS + 1000, now),
+    false
+  );
+  assert.equal(
+    shouldAutoCheckForUpdates(now - UPDATE_CHECK_INTERVAL_MS, now),
+    true
+  );
+  assert.equal(shouldAutoCheckForUpdates(now + 10_000, now), true);
+
+  assert.equal(isVersionSkipped('1.14', '1.14.0'), true);
+  assert.equal(isVersionSkipped('1.15', '1.14.0'), false);
+  assert.equal(isVersionSkipped('1.14', null), false);
+});
+
+
 

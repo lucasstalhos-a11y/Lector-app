@@ -28,6 +28,7 @@ import {
   Archive,
   ArchiveRestore,
   Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   StudyDocument,
@@ -104,6 +105,14 @@ import {
 } from './services/localExport';
 import { ttsEngine } from './services/ttsEngine';
 import { shouldDismissSheetSwipe } from './services/mobileReaderUtils';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
+import {
+  checkForGitHubReleaseUpdate,
+  detectUpdaterPlatform,
+  getInstalledAppVersion,
+  setSkippedUpdateVersion,
+  type AvailableAppUpdate,
+} from './services/appUpdater';
 
 const FALLBACK_EMPTY_PAGE: StudyPage = {
   pageNumber: 1,
@@ -259,6 +268,19 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // In-app update detection & prompts
+  const updaterPlatform = useMemo(() => detectUpdaterPlatform(), []);
+  const installedAppVersion = useMemo(() => getInstalledAppVersion(), []);
+  const [availableUpdate, setAvailableUpdate] =
+    useState<AvailableAppUpdate | null>(null);
+  const [isPwaUpdateReady, setIsPwaUpdateReady] = useState<boolean>(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
+  const [isUpdateBannerDismissed, setIsUpdateBannerDismissed] =
+    useState<boolean>(false);
+  const isUpdateBannerVisible =
+    !isUpdateBannerDismissed &&
+    (isPwaUpdateReady || Boolean(availableUpdate));
+
   const [activeSearchTarget, setActiveSearchTarget] =
     useState<ActiveSearchTarget | null>(null);
   const [pageJumpRequest, setPageJumpRequest] = useState<{
@@ -300,6 +322,109 @@ export default function App() {
   useEffect(() => {
     ttsEngine.wakeUpRemoteVoiceServer();
   }, []);
+
+  useEffect(() => {
+    if (updaterPlatform === 'web') {
+      const handlePwaUpdate = () => {
+        setIsPwaUpdateReady(true);
+        setIsUpdateBannerDismissed(false);
+      };
+      window.addEventListener('lector:pwa-update-available', handlePwaUpdate);
+      return () =>
+        window.removeEventListener(
+          'lector:pwa-update-available',
+          handlePwaUpdate
+        );
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void checkForGitHubReleaseUpdate({
+        currentVersion: installedAppVersion,
+        platform: updaterPlatform,
+        force: false,
+      }).then((result) => {
+        if (cancelled) return;
+        if (result.status === 'update-available') {
+          setAvailableUpdate(result.update);
+          setIsUpdateBannerDismissed(false);
+        }
+      });
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [updaterPlatform, installedAppVersion]);
+
+  const handleApplyPwaUpdate = useCallback(() => {
+    const apply = window.__lectorApplyPwaUpdate;
+    if (typeof apply === 'function') {
+      void apply().catch(() => {
+        window.location.reload();
+      });
+    } else {
+      window.location.reload();
+    }
+  }, []);
+
+  const handleManualCheckForUpdates = useCallback(async () => {
+    if (isCheckingUpdate) return;
+    setIsCheckingUpdate(true);
+    try {
+      if (updaterPlatform === 'web') {
+        if (isPwaUpdateReady) {
+          setIsUpdateBannerDismissed(false);
+          setIsToolsMenuOpen(false);
+          setIsDocMenuOpen(false);
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showToast('Offline — connect to the internet to check for updates.');
+          return;
+        }
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg) {
+            await reg.update();
+            if (reg.waiting) {
+              setIsPwaUpdateReady(true);
+              setIsUpdateBannerDismissed(false);
+              setIsToolsMenuOpen(false);
+              setIsDocMenuOpen(false);
+              return;
+            }
+          }
+        }
+        showToast(`Lector v${installedAppVersion} is up to date.`);
+        return;
+      }
+
+      const result = await checkForGitHubReleaseUpdate({
+        currentVersion: installedAppVersion,
+        platform: updaterPlatform,
+        force: true,
+      });
+
+      if (result.status === 'update-available') {
+        setAvailableUpdate(result.update);
+        setIsUpdateBannerDismissed(false);
+        setIsToolsMenuOpen(false);
+        setIsDocMenuOpen(false);
+      } else if (result.status === 'up-to-date') {
+        showToast(`Lector v${installedAppVersion} is up to date.`);
+      } else if (result.status === 'offline') {
+        showToast('Offline — connect to the internet to check for updates.');
+      } else if (result.status === 'error') {
+        showToast(result.error);
+      }
+    } catch {
+      showToast('Could not check for updates right now.');
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  }, [isCheckingUpdate, updaterPlatform, isPwaUpdateReady, installedAppVersion, showToast]);
 
   useEffect(() => {
     return () => {
@@ -2352,10 +2477,44 @@ export default function App() {
           isOverviewOpen ||
           isStudyDrawerOpen ||
           isReaderOverlayOpen ||
+          isUpdateBannerVisible ||
           Boolean(uploadProgress) ||
           env.isKeyboardOpen ||
           Boolean(exportFallbackPayload)
         }
+      />
+
+      {/* Non-blocking In-App Update Card (Android APK installer, Desktop direct download, Web/PWA reload) */}
+      <AppUpdateBanner
+        releaseUpdate={isUpdateBannerDismissed ? null : availableUpdate}
+        pwaUpdateReady={isPwaUpdateReady && !isUpdateBannerDismissed}
+        platform={updaterPlatform}
+        readerTheme={readerTheme}
+        bottomOffsetPx={
+          env.layout.footerHeightPx +
+          (isPhoneBar ? (isCompactLandscape ? 14 : 24) : 26) +
+          (uploadProgress && env.width < 640 ? 64 : 0)
+        }
+        isHidden={
+          isReaderMenusDimmed ||
+          isImmersiveMode ||
+          isDocMenuOpen ||
+          isToolsMenuOpen ||
+          isSearchBarOpen ||
+          isOverviewOpen ||
+          isStudyDrawerOpen ||
+          isReaderOverlayOpen ||
+          env.isKeyboardOpen ||
+          Boolean(exportFallbackPayload)
+        }
+        onDismiss={() => setIsUpdateBannerDismissed(true)}
+        onSkipVersion={(version) => {
+          setSkippedUpdateVersion(version);
+          setAvailableUpdate(null);
+          setIsUpdateBannerDismissed(true);
+          showToast(`Skipped update v${version}.`);
+        }}
+        onApplyPwaUpdate={handleApplyPwaUpdate}
       />
 
       {/* Phone & Compact-Landscape Reader Tools Sheet / Popover */}
@@ -2716,6 +2875,24 @@ export default function App() {
               >
                 <FileDown className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span>Export Notes (.md)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isCheckingUpdate}
+                onClick={() => void handleManualCheckForUpdates()}
+                className="col-span-2 min-h-[44px] w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 ${
+                    isCheckingUpdate ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>
+                  {isCheckingUpdate
+                    ? 'Checking for updates…'
+                    : `Check for Updates (v${installedAppVersion})`}
+                </span>
               </button>
 
               {!env.isNative && (
@@ -3211,6 +3388,28 @@ export default function App() {
                   <span>Restore (.json)</span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                disabled={isCheckingUpdate}
+                onClick={() => void handleManualCheckForUpdates()}
+                className={`min-h-[38px] sm:min-h-0 w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer disabled:opacity-60 ${
+                  isSepia
+                    ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#4A3823]'
+                    : 'bg-white dark:bg-neutral-800/80 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isCheckingUpdate ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>
+                  {isCheckingUpdate
+                    ? 'Checking for updates…'
+                    : `Check for Updates (v${installedAppVersion})`}
+                </span>
+              </button>
 
               <p
                 className={`text-[10px] text-center leading-snug ${

@@ -9,6 +9,12 @@ import {
 } from './services/androidNative.ts';
 import './index.css';
 
+declare global {
+  interface Window {
+    __lectorApplyPwaUpdate?: () => Promise<void>;
+  }
+}
+
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   if (isNativeMobileShell() || isDesktopAppShell()) {
     navigator.serviceWorker
@@ -20,7 +26,14 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       })
       .catch(() => undefined);
   } else {
-    registerSW({ immediate: true });
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        window.__lectorApplyPwaUpdate = () => updateSW(true);
+        window.dispatchEvent(new CustomEvent('lector:pwa-update-available'));
+      },
+    });
+    window.__lectorApplyPwaUpdate = () => updateSW(true);
   }
 }
 
