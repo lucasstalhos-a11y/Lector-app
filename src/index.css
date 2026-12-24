@@ -11,6 +11,13 @@
     --sar: max(env(safe-area-inset-right, 0px), var(--lector-sar, 0px));
     --sab: max(env(safe-area-inset-bottom, 0px), var(--lector-sab, 0px));
     --sal: max(env(safe-area-inset-left, 0px), var(--lector-sal, 0px));
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+    --dur-press: 110ms;
+    --dur-fast: 150ms;
+    --dur-panel: 220ms;
+    --dur-sheet: 260ms;
   }
 
   html {
@@ -138,8 +145,8 @@
     rgba(234, 240, 249, 0.89) 52%,
     rgba(241, 245, 252, 0.93) 100%
   );
-  backdrop-filter: blur(12px) saturate(150%);
   -webkit-backdrop-filter: blur(12px) saturate(150%);
+  backdrop-filter: blur(12px) saturate(150%);
   border: 1px solid rgba(15, 23, 42, 0.15);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
@@ -156,8 +163,8 @@
     rgba(14, 16, 22, 0.86) 58%,
     rgba(22, 25, 34, 0.90) 100%
   );
-  backdrop-filter: blur(12px) saturate(150%);
   -webkit-backdrop-filter: blur(12px) saturate(150%);
+  backdrop-filter: blur(12px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
@@ -173,8 +180,8 @@ html[data-theme="sepia"] .liquid-glass-bar {
     rgba(241, 232, 211, 0.91) 54%,
     rgba(246, 239, 221, 0.94) 100%
   );
-  backdrop-filter: blur(12px) saturate(150%);
   -webkit-backdrop-filter: blur(12px) saturate(150%);
+  backdrop-filter: blur(12px) saturate(150%);
   border: 1px solid rgba(94, 71, 45, 0.18);
   box-shadow:
     inset 0 1px 0 rgba(255, 252, 244, 0.92),
@@ -182,6 +189,15 @@ html[data-theme="sepia"] .liquid-glass-bar {
     inset 0 -1px 0 rgba(94, 71, 45, 0.08),
     0 14px 32px -10px rgba(66, 52, 37, 0.18),
     0 4px 12px -2px rgba(66, 52, 37, 0.09);
+}
+
+/* Lighter blur on phone GPUs so Android WebView holds 60fps while scrolling beneath floating bars */
+html[data-device="phone"] .liquid-glass-bar,
+html[data-device="phone"] .dark .liquid-glass-bar,
+html[data-device="phone"].dark .liquid-glass-bar,
+html[data-device="phone"][data-theme="sepia"] .liquid-glass-bar {
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
 }
 
 html[data-theme="sepia"] .lector-slider {
@@ -358,43 +374,82 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
   display: none;
 }
 
-@keyframes lector-dialog-in {
+/* Crisp, zero-reflow tactile press feedback */
+.lector-press,
+.lector-press-subtle {
+  transition:
+    transform var(--dur-press) var(--ease-snappy),
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease,
+    opacity 140ms ease;
+}
+
+.lector-press:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale3d(0.96, 0.96, 1);
+}
+
+.lector-press-subtle:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale3d(0.98, 0.98, 1);
+}
+
+@keyframes lector-backdrop-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lector-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale3d(0.96, 0.96, 1);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes lector-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale3d(0.97, 0.97, 1);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
   }
 }
 
 @keyframes lector-toast-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.97);
+    transform: translate3d(0, 10px, 0) scale3d(0.97, 0.97, 1);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
   }
 }
 
 @keyframes lector-sidebar-in {
   from {
     opacity: 0;
-    transform: translate3d(12px, 0, 0);
+    transform: translate3d(14px, 0, 0) scale3d(0.99, 0.99, 1);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
   }
 }
 
 @keyframes lector-sheet-up {
   from {
     opacity: 0;
-    transform: translate3d(0, 22px, 0);
+    transform: translate3d(0, 28px, 0);
   }
   to {
     opacity: 1;
@@ -402,30 +457,57 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
   }
 }
 
+.lector-backdrop-enter {
+  animation: lector-backdrop-in 160ms var(--ease-snappy) backwards;
+}
+
 .animate-in.fade-in.zoom-in-95 {
-  animation: lector-dialog-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: lector-dialog-in 190ms var(--ease-spring) backwards;
+  backface-visibility: hidden;
+}
+
+.lector-popover-enter {
+  animation: lector-popover-in 180ms var(--ease-snappy) backwards;
+  backface-visibility: hidden;
 }
 
 .lector-toast-enter {
-  animation: lector-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: lector-toast-in 200ms var(--ease-spring) backwards;
+  backface-visibility: hidden;
 }
 
 .lector-sidebar-enter {
-  animation: lector-sidebar-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: transform, opacity;
+  animation: lector-sidebar-in var(--dur-panel) var(--ease-spring) backwards;
+  backface-visibility: hidden;
 }
 
 .lector-sheet-enter {
-  animation: lector-sheet-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: transform, opacity;
+  animation: lector-sheet-up var(--dur-sheet) var(--ease-spring) backwards;
+  backface-visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-in.fade-in.zoom-in-95,
+  .lector-backdrop-enter,
+  .lector-popover-enter,
   .lector-toast-enter,
   .lector-sidebar-enter,
   .lector-sheet-enter {
     animation: none !important;
+  }
+
+  .lector-press,
+  .lector-press-subtle {
+    transition:
+      background-color 140ms ease,
+      color 140ms ease,
+      border-color 140ms ease,
+      opacity 140ms ease;
+  }
+
+  .lector-press:active:not(:disabled):not([aria-disabled="true"]),
+  .lector-press-subtle:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: none !important;
   }
 }
 

@@ -1480,7 +1480,7 @@ export default function App() {
     return (
       <div
         key={doc.id}
-        className={`rounded-xl border transition-all ${
+        className={`rounded-xl border transition-colors ${
           isCurrent
             ? isSepia
               ? 'bg-[#EAE0C8] border-[#C9B38A] shadow-xs'
@@ -1532,7 +1532,7 @@ export default function App() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void handleCommitRename(doc.id)}
                 disabled={!renamingTitle.trim()}
-                className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                className="lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 transition-colors cursor-pointer shrink-0"
               >
                 <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
@@ -1544,7 +1544,7 @@ export default function App() {
                   setRenamingDocId(null);
                   setRenamingTitle('');
                 }}
-                className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                className={`lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
                   isSepia
                     ? 'text-[#6A543B] hover:bg-[#EAE0C8]'
                     : 'text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800'
@@ -1559,7 +1559,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleSelectDocument(doc.id)}
-                className="flex-1 flex items-center gap-2.5 text-left min-w-0 min-h-[44px] cursor-pointer"
+                className="lector-press-subtle flex-1 flex items-center gap-2.5 text-left min-w-0 min-h-[44px] cursor-pointer rounded-lg"
               >
                 {/* Miniature PDF page preview thumbnail */}
                 <div
@@ -1638,7 +1638,7 @@ export default function App() {
                   onClick={() => handleStartRename(doc)}
                   aria-label={`Rename ${doc.title}`}
                   title="Rename PDF"
-                  className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                  className={`lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                     isSepia
                       ? 'text-[#7A6246] hover:text-[#2F2418] hover:bg-[#EAE0C8]'
                       : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800'
@@ -1656,7 +1656,7 @@ export default function App() {
                   }}
                   aria-label={`Move ${doc.title} to folder`}
                   title="Move to folder"
-                  className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                  className={`lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                     isMoving
                       ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
                       : isSepia
@@ -1682,7 +1682,7 @@ export default function App() {
                       ? 'At least one PDF must remain in the library'
                       : 'Delete PDF from library'
                   }
-                  className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                  className={`lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                     isConfirmingDelete
                       ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
                       : 'text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50'
@@ -1717,7 +1717,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleUpdateDocumentFolder(doc.id, undefined)}
-                className={`min-h-[36px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-md text-[11px] sm:text-[10px] font-medium border transition-colors cursor-pointer ${
+                className={`lector-press min-h-[36px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-md text-[11px] sm:text-[10px] font-medium border transition-colors cursor-pointer ${
                   !doc.folderName
                     ? 'bg-sky-600 text-white border-sky-600'
                     : isSepia
@@ -1732,7 +1732,7 @@ export default function App() {
                   key={fName}
                   type="button"
                   onClick={() => handleUpdateDocumentFolder(doc.id, fName)}
-                  className={`min-h-[36px] sm:min-h-0 inline-flex items-center gap-1 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-md text-[11px] sm:text-[10px] font-medium border transition-colors cursor-pointer ${
+                  className={`lector-press min-h-[36px] sm:min-h-0 inline-flex items-center gap-1 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-md text-[11px] sm:text-[10px] font-medium border transition-colors cursor-pointer ${
                     doc.folderName === fName
                       ? 'bg-amber-600 text-white border-amber-600'
                       : isSepia
@@ -1758,14 +1758,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleDeleteDocument(doc.id)}
-                className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium transition-colors cursor-pointer"
+                className="lector-press min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium transition-colors cursor-pointer"
               >
                 Yes, delete
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDeleteDocId(null)}
-                className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 text-[11px] hover:bg-neutral-100 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+                className="lector-press min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 text-[11px] hover:bg-neutral-100 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
               >
                 Cancel
               </button>
@@ -1828,7 +1828,7 @@ export default function App() {
       {isDraggingFile && (
         <div
           aria-live="polite"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-sky-950/35 backdrop-blur-sm pointer-events-none p-6"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-sky-950/45 lector-backdrop-enter pointer-events-none p-6"
         >
           <div className="liquid-glass-bar rounded-3xl px-8 py-6 text-center shadow-2xl border-2 border-dashed border-sky-500/70 max-w-sm">
             <Upload className="w-8 h-8 text-sky-600 dark:text-sky-400 mx-auto mb-2" />
@@ -1884,10 +1884,10 @@ export default function App() {
           left: 'calc(var(--sal) + 0.5rem)',
           right: 'calc(var(--sar) + 0.5rem)',
         }}
-        className={`pointer-events-none fixed z-40 flex items-center justify-center [transform:translateZ(0)] transition-all ${
+        className={`pointer-events-none fixed z-40 flex items-center justify-center [transform:translateZ(0)] transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isReaderMenusDimmed
-            ? 'opacity-0 -translate-y-2.5 scale-[0.98] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
-            : 'opacity-100 translate-y-0 scale-100 duration-150 ease-out'
+            ? 'opacity-0 -translate-y-2.5 scale-[0.98]'
+            : 'opacity-100 translate-y-0 scale-100'
         }`}
       >
         {isPhoneBar ? (
@@ -1915,7 +1915,7 @@ export default function App() {
                 setActiveSearchTarget(null);
                 setIsDocMenuOpen((prev) => !prev);
               }}
-              className={`inline-flex items-center justify-center ${
+              className={`lector-press inline-flex items-center justify-center ${
                 isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
               } rounded-xl border transition-colors shrink-0 cursor-pointer ${
                 isDocMenuOpen
@@ -1985,7 +1985,7 @@ export default function App() {
                     ? 'Adaptive text wrap (wraps to screen on zoom) — tap for Original PDF'
                     : 'Original PDF layout — tap for Adaptive text wrap'
                 }
-                className={`inline-flex items-center justify-center ${
+                className={`lector-press inline-flex items-center justify-center ${
                   isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
                 } rounded-xl border transition-colors shrink-0 cursor-pointer ${
                   isCurrentDocWrapped
@@ -2015,7 +2015,7 @@ export default function App() {
                 setActiveSearchTarget(null);
                 setIsStudyDrawerOpen((prev) => !prev);
               }}
-              className={`relative inline-flex items-center justify-center ${
+              className={`lector-press relative inline-flex items-center justify-center ${
                 isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
               } rounded-xl transition-colors shrink-0 cursor-pointer ${
                 isStudyDrawerOpen
@@ -2052,7 +2052,7 @@ export default function App() {
                   return !prev;
                 });
               }}
-              className={`inline-flex items-center justify-center ${
+              className={`lector-press inline-flex items-center justify-center ${
                 isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
               } rounded-xl transition-colors shrink-0 cursor-pointer ${
                 isSearchBarOpen
@@ -2090,7 +2090,7 @@ export default function App() {
                 setActiveSearchTarget(null);
                 setIsToolsMenuOpen((prev) => !prev);
               }}
-              className={`relative inline-flex items-center justify-center gap-1 px-2 ${
+              className={`lector-press relative inline-flex items-center justify-center gap-1 px-2 ${
                 isCompactLandscape ? 'min-w-[42px] h-9 text-xs' : 'min-w-[42px] h-10 text-xs'
               } rounded-xl border font-semibold transition-colors shrink-0 cursor-pointer ${
                 isToolsMenuOpen
@@ -2137,7 +2137,7 @@ export default function App() {
                 setActiveSearchTarget(null);
                 setIsDocMenuOpen((prev) => !prev);
               }}
-              className={`flex items-center gap-1 pl-2 pr-1 ${
+              className={`lector-press flex items-center gap-1 pl-2 pr-1 ${
                 isCompactTopBar
                   ? 'min-h-[36px] py-1.5'
                   : env.isTablet
@@ -2234,7 +2234,7 @@ export default function App() {
                   ? `Bookmarked page ${currentPage.pageNumber} (click to remove)`
                   : `Bookmark page ${currentPage.pageNumber}`
               }
-              className={`inline-flex items-center justify-center ${
+              className={`lector-press inline-flex items-center justify-center ${
                 isCompactTopBar
                   ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                   : env.isTablet
@@ -2266,7 +2266,7 @@ export default function App() {
                 setIsStudyDrawerOpen((prev) => !prev);
               }}
               title="Study Drawer — Notes, Outline & Bookmarks"
-              className={`relative inline-flex items-center justify-center gap-1 ${
+              className={`lector-press relative inline-flex items-center justify-center gap-1 ${
                 isCompactTopBar
                   ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                   : env.isTablet
@@ -2307,7 +2307,7 @@ export default function App() {
               onClick={() => fileInputRef.current?.click()}
               aria-label="Upload PDF or text document"
               title="Upload PDF or text document (or drag & drop anywhere)"
-              className={`inline-flex items-center justify-center ${
+              className={`lector-press inline-flex items-center justify-center ${
                 isCompactTopBar
                   ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                   : env.isTablet
@@ -2333,7 +2333,7 @@ export default function App() {
                   return !prev;
                 });
               }}
-              className={`inline-flex items-center justify-center gap-1 ${
+              className={`lector-press inline-flex items-center justify-center gap-1 ${
                 isCompactTopBar
                   ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                   : env.isTablet
@@ -2370,13 +2370,13 @@ export default function App() {
                   ? 'Yellow underline active: drag text to underline or remove, or click an underline to comment'
                   : 'Enable quick yellow underline on drag (you can still underline from any text selection)'
               }
-              className={`inline-flex items-center justify-center gap-1 ${
+              className={`lector-press inline-flex items-center justify-center gap-1 ${
                 isCompactTopBar
                   ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                   : env.isTablet
                     ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
                     : 'px-2 xl:px-2.5 py-1.5'
-              } text-xs 2xl:text-[13px] font-semibold rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              } text-xs 2xl:text-[13px] font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 underlineMode
                   ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-950 dark:text-yellow-200 border border-amber-500/60 dark:border-yellow-400/60 shadow-xs'
                   : 'text-neutral-800 dark:text-neutral-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
@@ -2410,7 +2410,7 @@ export default function App() {
                 aria-pressed={readerTheme === 'light'}
                 onClick={() => setReaderTheme('light')}
                 title="Light mode (white background, black text)"
-                className={`${
+                className={`lector-press ${
                   isCompactTopBar
                     ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center'
                     : env.isTablet
@@ -2430,7 +2430,7 @@ export default function App() {
                 aria-pressed={readerTheme === 'sepia'}
                 onClick={() => setReaderTheme('sepia')}
                 title="Sepia mode"
-                className={`${
+                className={`lector-press ${
                   isCompactTopBar
                     ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center px-1.5'
                     : env.isTablet
@@ -2450,7 +2450,7 @@ export default function App() {
                 aria-pressed={readerTheme === 'dark'}
                 onClick={() => setReaderTheme('dark')}
                 title="Dark mode (black background, white text)"
-                className={`${
+                className={`lector-press ${
                   isCompactTopBar
                     ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center'
                     : env.isTablet
@@ -2480,7 +2480,7 @@ export default function App() {
                 title="Zoom out (Ctrl+-)"
                 disabled={zoom <= MIN_ZOOM}
                 onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
-                className={`${
+                className={`lector-press ${
                   env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
                 } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
               >
@@ -2543,7 +2543,7 @@ export default function App() {
                 title="Zoom in (Ctrl++)"
                 disabled={zoom >= MAX_ZOOM}
                 onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
-                className={`${
+                className={`lector-press ${
                   env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
                 } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
               >
@@ -2553,7 +2553,7 @@ export default function App() {
                 type="button"
                 aria-label="Reset zoom to 100%"
                 onClick={() => setZoom(100)}
-                className={`${
+                className={`lector-press ${
                   env.isTablet ? 'min-h-[28px] px-1' : 'w-9'
                 } text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors shrink-0`}
                 title="Click to reset zoom to 100% (Ctrl+0)"
@@ -2577,7 +2577,7 @@ export default function App() {
                     ? 'Adaptive text wrap active — click for Original PDF layout'
                     : 'Original PDF layout — click to wrap text smoothly when zooming'
                 }
-                className={`inline-flex items-center justify-center gap-1 ${
+                className={`lector-press inline-flex items-center justify-center gap-1 ${
                   isCompactTopBar
                     ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                     : env.isTablet
@@ -2616,7 +2616,7 @@ export default function App() {
                   setIsOverviewOpen((prev) => !prev);
                 }}
                 title="Keyboard shortcuts overview (?)"
-                className={`inline-flex items-center justify-center gap-1 ${
+                className={`lector-press inline-flex items-center justify-center gap-1 ${
                   isCompactTopBar
                     ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                     : env.isTablet
@@ -2662,7 +2662,7 @@ export default function App() {
                 void syncBrowserFullscreen(true);
               }}
               title="Full immersive mode (Esc to exit)"
-              className={`inline-flex items-center justify-center gap-1 ${
+              className={`lector-press inline-flex items-center justify-center gap-1 ${
                 isCompactTopBar
                   ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
                   : env.isTablet
@@ -2760,7 +2760,7 @@ export default function App() {
           }`}
         >
           <div
-            className="fixed inset-0 bg-neutral-900/35 backdrop-blur-[2px] cursor-pointer"
+            className="fixed inset-0 bg-neutral-900/40 lector-backdrop-enter cursor-pointer"
             onClick={() => {
               setToolsDragY(0);
               setIsToolsMenuOpen(false);
@@ -2774,23 +2774,27 @@ export default function App() {
                       'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 2.5rem)',
                     paddingBottom: 'calc(var(--sab) + 1rem)',
                     transform:
-                      toolsDragY > 0 ? `translateY(${toolsDragY}px)` : undefined,
+                      toolsDragY > 0 ? `translate3d(0, ${toolsDragY}px, 0)` : undefined,
                     transition:
-                      toolsDragY === 0 ? 'transform 180ms ease-out' : undefined,
+                      toolsDragY === 0
+                        ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+                        : undefined,
                   }
                 : {
                     maxHeight:
                       'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset) - 2rem)',
                     transform:
-                      toolsDragY > 0 ? `translateY(${toolsDragY}px)` : undefined,
+                      toolsDragY > 0 ? `translate3d(0, ${toolsDragY}px, 0)` : undefined,
                     transition:
-                      toolsDragY === 0 ? 'transform 180ms ease-out' : undefined,
+                      toolsDragY === 0
+                        ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+                        : undefined,
                   }
             }
             className={`relative z-10 w-full ${
               env.isPhone && !isCompactLandscape
                 ? 'max-w-none rounded-t-[24px] rounded-b-none px-4 pt-3.5 lector-sheet-enter'
-                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} p-3.5 rounded-2xl animate-in fade-in zoom-in-95 duration-150`
+                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} p-3.5 rounded-2xl lector-popover-enter`
             } overflow-y-auto overscroll-contain liquid-glass-bar text-xs text-black dark:text-white space-y-3`}
           >
             {env.isPhone && !isCompactLandscape && (
@@ -2856,7 +2860,7 @@ export default function App() {
                   setToolsDragY(0);
                   setIsToolsMenuOpen(false);
                 }}
-                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-neutral-500 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 cursor-pointer"
+                className="lector-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-neutral-500 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2877,7 +2881,7 @@ export default function App() {
                   setIsToolsMenuOpen(false);
                   setIsDocMenuOpen(true);
                 }}
-                className="min-h-[36px] px-2.5 inline-flex items-center rounded-lg text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 shrink-0 cursor-pointer"
+                className="lector-press min-h-[36px] px-2.5 inline-flex items-center rounded-lg text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 transition-colors shrink-0 cursor-pointer"
               >
                 Switch
               </button>
@@ -2889,7 +2893,7 @@ export default function App() {
                 type="button"
                 aria-pressed={isCurrentPageBookmarked}
                 onClick={handleToggleBookmarkCurrentPage}
-                className={`min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                   isCurrentPageBookmarked
                     ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-950 dark:text-amber-200 border-amber-500/60'
                     : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12'
@@ -2909,7 +2913,7 @@ export default function App() {
                 type="button"
                 aria-pressed={underlineMode}
                 onClick={() => setUnderlineMode((v) => !v)}
-                className={`min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                   underlineMode
                     ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-950 dark:text-yellow-200 border-amber-500/60'
                     : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12'
@@ -2931,7 +2935,7 @@ export default function App() {
                   setIsImmersiveMode(true);
                   void syncBrowserFullscreen(true);
                 }}
-                className="min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 cursor-pointer"
+                className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
               >
                 <Maximize2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span className="truncate">Focus</span>
@@ -2959,7 +2963,7 @@ export default function App() {
                     type="button"
                     aria-pressed={isCurrentDocWrapped}
                     onClick={() => setPdfViewMode('reflow')}
-                    className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`lector-press min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       isCurrentDocWrapped
                         ? 'bg-white dark:bg-sky-500/30 text-sky-900 dark:text-sky-100 shadow-xs ring-1 ring-sky-500/35'
                         : 'text-neutral-600 dark:text-neutral-300'
@@ -2972,7 +2976,7 @@ export default function App() {
                     type="button"
                     aria-pressed={!isCurrentDocWrapped}
                     onClick={() => setPdfViewMode('original')}
-                    className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`lector-press min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       !isCurrentDocWrapped
                         ? 'bg-white dark:bg-sky-500/30 text-sky-900 dark:text-sky-100 shadow-xs ring-1 ring-sky-500/35'
                         : 'text-neutral-600 dark:text-neutral-300'
@@ -3006,7 +3010,7 @@ export default function App() {
                     type="button"
                     aria-pressed={readerTheme === 'light'}
                     onClick={() => setReaderTheme('light')}
-                    className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       readerTheme === 'light'
                         ? 'bg-white text-black shadow-xs ring-1 ring-slate-900/10'
                         : 'text-neutral-600 dark:text-neutral-300'
@@ -3019,7 +3023,7 @@ export default function App() {
                     type="button"
                     aria-pressed={readerTheme === 'sepia'}
                     onClick={() => setReaderTheme('sepia')}
-                    className={`min-h-[44px] flex items-center justify-center rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    className={`lector-press min-h-[44px] flex items-center justify-center rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                       readerTheme === 'sepia'
                         ? 'bg-[#F4EEDC] text-[#423425] shadow-xs'
                         : 'text-neutral-600 dark:text-neutral-300'
@@ -3031,7 +3035,7 @@ export default function App() {
                     type="button"
                     aria-pressed={readerTheme === 'dark'}
                     onClick={() => setReaderTheme('dark')}
-                    className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       readerTheme === 'dark'
                         ? 'bg-neutral-950 text-white shadow-xs ring-1 ring-white/25'
                         : 'text-neutral-600 dark:text-neutral-300'
@@ -3052,7 +3056,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setZoom(100)}
-                    className="min-h-[32px] px-2 text-xs font-mono-num font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                    className="lector-press min-h-[32px] px-2 text-xs font-mono-num font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
                   >
                     {zoom}% (Reset)
                   </button>
@@ -3064,7 +3068,7 @@ export default function App() {
                     title="Zoom out"
                     disabled={zoom <= MIN_ZOOM}
                     onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
-                    className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                    className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
@@ -3091,7 +3095,7 @@ export default function App() {
                     title="Zoom in"
                     disabled={zoom >= MAX_ZOOM}
                     onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
-                    className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                    className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                   >
                     <Plus className="w-4 h-4" />
                   </button>
@@ -3112,7 +3116,7 @@ export default function App() {
                   setActiveSearchTarget(null);
                   setIsStudyDrawerOpen(true);
                 }}
-                className="col-span-2 min-h-[44px] w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-sky-500/15 dark:bg-sky-400/20 border border-sky-500/35 text-xs font-semibold text-sky-900 dark:text-sky-100 cursor-pointer"
+                className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-sky-500/15 dark:bg-sky-400/20 border border-sky-500/35 text-xs font-semibold text-sky-900 dark:text-sky-100 transition-colors cursor-pointer"
               >
                 <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span>Study Drawer (Notes, Outline &amp; Bookmarks)</span>
@@ -3130,7 +3134,7 @@ export default function App() {
                   setIsToolsMenuOpen(false);
                   fileInputRef.current?.click();
                 }}
-                className="min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 cursor-pointer"
+                className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
               >
                 <Upload className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span>Upload PDF</span>
@@ -3143,7 +3147,7 @@ export default function App() {
                   setIsToolsMenuOpen(false);
                   void handleExportNotesMarkdown();
                 }}
-                className="min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 cursor-pointer"
+                className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
               >
                 <FileDown className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span>Export Notes (.md)</span>
@@ -3153,7 +3157,7 @@ export default function App() {
                 type="button"
                 disabled={isCheckingUpdate}
                 onClick={() => void handleManualCheckForUpdates()}
-                className="col-span-2 min-h-[44px] w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
               >
                 <RefreshCw
                   className={`w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 ${
@@ -3175,7 +3179,7 @@ export default function App() {
                     setIsToolsMenuOpen(false);
                     setIsOverviewOpen(true);
                   }}
-                  className="col-span-2 min-h-[44px] w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 text-xs font-semibold cursor-pointer"
+                  className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Keyboard className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                   <span>Keyboard Shortcuts</span>
@@ -3211,7 +3215,7 @@ export default function App() {
           }`}
         >
           <div
-            className="fixed inset-0 bg-neutral-900/40 backdrop-blur-[2px] transition-opacity cursor-pointer"
+            className="fixed inset-0 bg-neutral-900/45 lector-backdrop-enter cursor-pointer"
             onClick={() => {
               setIsDocMenuOpen(false);
               setMovingDocId(null);
@@ -3240,7 +3244,7 @@ export default function App() {
             className={`relative z-10 w-full ${
               env.isPhone && !isCompactLandscape
                 ? 'max-w-none rounded-t-[24px] rounded-b-none lector-sheet-enter'
-                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} rounded-2xl animate-in fade-in zoom-in-95 duration-150`
+                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} rounded-2xl lector-popover-enter`
             } border shadow-2xl overflow-hidden flex flex-col ${
               isSepia
                 ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
@@ -3288,7 +3292,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setIsCreatingFolder((prev) => !prev)}
-                  className={`min-h-[40px] sm:min-h-0 flex items-center gap-1 text-[11px] font-medium px-2.5 sm:px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                  className={`lector-press min-h-[40px] sm:min-h-0 flex items-center gap-1 text-[11px] font-medium px-2.5 sm:px-2 py-1 rounded-lg transition-colors cursor-pointer ${
                     isSepia
                       ? 'text-[#5A4228] hover:bg-[#E4D5B7]/60'
                       : 'text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/50'
@@ -3310,7 +3314,7 @@ export default function App() {
                     setRenamingDocId(null);
                     setRenamingTitle('');
                   }}
-                  className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  className={`lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer ${
                     isSepia
                       ? 'text-[#6A543B] hover:text-[#2F2418] hover:bg-[#E4D5B7]/60'
                       : 'text-neutral-500 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-200/70 dark:hover:bg-neutral-800'
@@ -3428,7 +3432,7 @@ export default function App() {
                   type="button"
                   onClick={handleCreateFolder}
                   disabled={!newFolderName.trim()}
-                  className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 text-xs font-medium rounded-lg bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 transition-colors cursor-pointer"
+                  className="lector-press min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 text-xs font-medium rounded-lg bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   Create
                 </button>
@@ -3436,7 +3440,7 @@ export default function App() {
                   type="button"
                   aria-label="Cancel folder creation"
                   onClick={() => setIsCreatingFolder(false)}
-                  className={`min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1 rounded-lg transition-colors cursor-pointer ${
+                  className={`lector-press min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1 rounded-lg transition-colors cursor-pointer ${
                     isSepia
                       ? 'text-[#6A543B] hover:bg-[#E4D5B7]'
                       : 'text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800'
@@ -3531,14 +3535,14 @@ export default function App() {
                               setConfirmDeleteFolder(null);
                               void handleDeleteFolder(folderName);
                             }}
-                            className="min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                            className="lector-press min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
                           >
                             Remove
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteFolder(null)}
-                            className={`min-h-[34px] sm:min-h-0 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                            className={`lector-press min-h-[34px] sm:min-h-0 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
                               isSepia
                                 ? 'bg-[#FDF9F0] border-[#D9C7A3] text-[#4A3823]'
                                 : 'bg-white dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
@@ -3553,7 +3557,7 @@ export default function App() {
                           onClick={() => setConfirmDeleteFolder(folderName)}
                           aria-label={`Delete folder ${folderName}`}
                           title={`Delete folder "${folderName}"`}
-                          className="min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 sm:p-1 rounded text-neutral-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                          className="lector-press min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 sm:p-1 rounded text-neutral-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                         </button>
@@ -3624,7 +3628,7 @@ export default function App() {
                     fileInputRef.current?.click();
                     setIsDocMenuOpen(false);
                   }}
-                  className="min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-semibold text-xs transition-colors cursor-pointer"
+                  className="lector-press min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-semibold text-xs transition-colors cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5 shrink-0" />
                   <span>Upload PDF</span>
@@ -3636,7 +3640,7 @@ export default function App() {
                     setIsDocMenuOpen(false);
                     void handleExportNotesMarkdown();
                   }}
-                  className={`min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border font-semibold text-xs transition-colors cursor-pointer ${
+                  className={`lector-press min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border font-semibold text-xs transition-colors cursor-pointer ${
                     isSepia
                       ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#2F2418]'
                       : 'bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
@@ -3651,7 +3655,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleExportWorkspaceBackup()}
-                  className={`min-h-[40px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 sm:py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer ${
+                  className={`lector-press min-h-[40px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 sm:py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer ${
                     isSepia
                       ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#4A3823]'
                       : 'bg-white dark:bg-neutral-800/80 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
@@ -3664,7 +3668,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => backupInputRef.current?.click()}
-                  className={`min-h-[40px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 sm:py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer ${
+                  className={`lector-press min-h-[40px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 sm:py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer ${
                     isSepia
                       ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#4A3823]'
                       : 'bg-white dark:bg-neutral-800/80 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
@@ -3679,7 +3683,7 @@ export default function App() {
                 type="button"
                 disabled={isCheckingUpdate}
                 onClick={() => void handleManualCheckForUpdates()}
-                className={`min-h-[38px] sm:min-h-0 w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer disabled:opacity-60 ${
+                className={`lector-press min-h-[38px] sm:min-h-0 w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl border font-medium text-[11px] transition-colors cursor-pointer disabled:opacity-60 ${
                   isSepia
                     ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#4A3823]'
                     : 'bg-white dark:bg-neutral-800/80 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
@@ -3736,7 +3740,7 @@ export default function App() {
             bottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isPhoneBar ? 16 : 22)}px)`,
             left: 'calc(var(--sal) + 1rem)',
           }}
-          className={`fixed z-50 flex items-center gap-2.5 max-w-[calc(100vw-2rem)] sm:max-w-sm px-3.5 py-2.5 rounded-xl backdrop-blur-md shadow-xl border text-xs font-medium ${
+          className={`lector-toast-enter fixed z-50 flex items-center gap-2.5 max-w-[calc(100vw-2rem)] sm:max-w-sm px-3.5 py-2.5 rounded-xl backdrop-blur-md shadow-xl border text-xs font-medium ${
             isSepia
               ? 'bg-[#FDF9F0]/95 border-[#D9C7A3] text-[#2F2418]'
               : 'bg-white/95 dark:bg-neutral-900/95 border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100'
@@ -3754,9 +3758,9 @@ export default function App() {
               }`}
             >
               <div
-                className="h-full bg-sky-600 dark:bg-sky-400 transition-all duration-300"
+                className="w-full h-full origin-left bg-sky-600 dark:bg-sky-400 transition-transform duration-150 ease-out"
                 style={{
-                  width: `${Math.round((uploadProgress.current / uploadProgress.total) * 100)}%`,
+                  transform: `scaleX(${Math.max(0, Math.min(1, uploadProgress.current / Math.max(1, uploadProgress.total)))})`,
                 }}
               />
             </div>

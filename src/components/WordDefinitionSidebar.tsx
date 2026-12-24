@@ -598,7 +598,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
             paddingBottom: 'calc(var(--sab) + 0.75rem)',
             maxHeight: 'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 3.5rem)',
             transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
-            transition: sheetSwipeRef.current ? 'none' : 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+            transition: sheetSwipeRef.current ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
           }
         : {
             top: `calc(var(--sat) + ${topClearancePx}px)`,
@@ -647,7 +647,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
         <div
           aria-hidden="true"
           onClick={onClose}
-          className="fixed inset-0 z-[54] bg-neutral-900/25 cursor-pointer"
+          className="fixed inset-0 z-[54] bg-neutral-900/30 lector-backdrop-enter cursor-pointer"
         />
       )}
       <aside
@@ -778,7 +778,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
                       aria-pressed={displayLang === opt.code}
                       aria-label={opt.aria}
                       onClick={() => void loadExplanation(target, opt.code)}
-                      className={`${
+                      className={`lector-press ${
                         env.layout.isTouchFriendly
                           ? 'px-2.5 min-h-[34px] inline-flex items-center justify-center'
                           : 'px-1.5 py-0.5 text-[10px]'
@@ -802,7 +802,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
                   onClick={onClose}
                   aria-label={labels.closeLabel}
                   title={labels.closeTitle}
-                  className={`${
+                  className={`lector-press ${
                     env.layout.isTouchFriendly
                       ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
                       : 'p-1'
@@ -956,7 +956,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
                     onClick={() =>
                       onPlayFromWord(target.paragraphId, target.wordIdx)
                     }
-                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 ${
+                    className={`lector-press w-full inline-flex items-center justify-center gap-2 px-3.5 ${
                       env.layout.isTouchFriendly ? 'min-h-[44px]' : 'py-2'
                     } rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                       isSepia

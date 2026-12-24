@@ -79,7 +79,7 @@ export function PWAInstallButton({
           }}
           className={`fixed z-30 ${
             env.isPhone ? 'max-w-[360px]' : 'max-w-[calc(100vw-1.5rem)]'
-          } transition-all duration-300 ${
+          } transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             isHidden
               ? 'opacity-0 translate-y-2 pointer-events-none'
               : 'opacity-100 translate-y-0 pointer-events-auto'
@@ -136,7 +136,7 @@ export function PWAInstallButton({
               tabIndex={isHidden ? -1 : 0}
               onClick={() => void handleDownloadClick()}
               disabled={isPrompting}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 ${
+              className={`lector-press inline-flex items-center justify-center gap-1.5 px-3 ${
                 env.layout.isTouchFriendly ? 'min-h-[38px]' : 'py-1.5'
               } rounded-xl bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-60`}
             >
@@ -150,7 +150,7 @@ export function PWAInstallButton({
               aria-label="Dismiss install box"
               title="Dismiss"
               onClick={() => dismissInstallBox('dismissed')}
-              className={`${
+              className={`lector-press ${
                 env.layout.isTouchFriendly
                   ? 'min-w-[38px] min-h-[38px] inline-flex items-center justify-center'
                   : 'p-1.5'
@@ -180,14 +180,14 @@ export function PWAInstallButton({
           className="fixed inset-0 z-[60] flex items-center justify-center"
         >
           <div
-            className="fixed inset-0 bg-neutral-950/45 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-neutral-950/50 lector-backdrop-enter"
             onClick={() => setShowGuide(false)}
           />
           <div
             style={{
               maxHeight: 'calc(100dvh - var(--sat) - var(--sab) - 2rem)',
             }}
-            className={`relative z-10 w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border shadow-2xl p-4 text-xs space-y-3 ${
+            className={`relative z-10 w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border shadow-2xl p-4 text-xs space-y-3 lector-popover-enter ${
               isSepia
                 ? 'bg-[#FDF9F0] border-[#C9B38A] text-[#2F2418]'
                 : 'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
@@ -214,11 +214,11 @@ export function PWAInstallButton({
                 type="button"
                 aria-label="Close"
                 onClick={() => setShowGuide(false)}
-                className={`${
+                className={`lector-press ${
                   env.layout.isTouchFriendly
                     ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
                     : 'p-1'
-                } rounded-xl cursor-pointer ${
+                } rounded-xl cursor-pointer transition-colors ${
                   isSepia
                     ? 'text-[#6A543B] hover:bg-[#EAE0C8]'
                     : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
@@ -262,7 +262,7 @@ export function PWAInstallButton({
               <button
                 type="button"
                 onClick={closeGuideAndComplete}
-                className={`px-4 ${
+                className={`lector-press px-4 ${
                   env.layout.isTouchFriendly ? 'min-h-[40px]' : 'py-1.5'
                 } rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold transition-colors cursor-pointer`}
               >

@@ -234,7 +234,7 @@ export function AppUpdateBanner({
         left: 'calc(var(--sal) + 0.75rem)',
         right: 'calc(var(--sar) + 0.75rem)',
       }}
-      className={`fixed z-40 mx-auto max-w-[400px] transition-all duration-300 ${
+      className={`fixed z-40 mx-auto max-w-[400px] transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
         isHidden
           ? 'opacity-0 translate-y-2 pointer-events-none'
           : 'opacity-100 translate-y-0 pointer-events-auto'
@@ -285,7 +285,7 @@ export function AppUpdateBanner({
                 aria-label="Dismiss update notice for now"
                 tabIndex={isHidden ? -1 : 0}
                 onClick={handleDismiss}
-                className={`min-w-[44px] min-h-[44px] -mt-1.5 -mr-1.5 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                className={`lector-press min-w-[44px] min-h-[44px] -mt-1.5 -mr-1.5 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                   isSepia
                     ? 'text-[#6A543B] hover:bg-[#EAE0C8]'
                     : 'text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800'
@@ -341,11 +341,17 @@ export function AppUpdateBanner({
                       }`}
                     >
                       <div
-                        className={`h-full bg-sky-600 dark:bg-sky-400 transition-all duration-150 ${
-                          progress < 0 ? 'w-1/2 animate-pulse' : ''
+                        className={`h-full bg-sky-600 dark:bg-sky-400 ${
+                          progress < 0
+                            ? 'w-1/2 animate-pulse'
+                            : 'w-full origin-left transition-transform duration-150 ease-out'
                         }`}
                         style={
-                          progress >= 0 ? { width: `${Math.min(100, progress)}%` } : undefined
+                          progress >= 0
+                            ? {
+                                transform: `scaleX(${Math.max(0, Math.min(100, progress)) / 100})`,
+                              }
+                            : undefined
                         }
                       />
                     </div>
@@ -366,7 +372,7 @@ export function AppUpdateBanner({
                         type="button"
                         tabIndex={isHidden ? -1 : 0}
                         onClick={() => void handleOpenInstallSettings()}
-                        className="min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                        className="lector-press min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer transition-colors"
                       >
                         Open Settings
                       </button>
@@ -374,7 +380,7 @@ export function AppUpdateBanner({
                         type="button"
                         tabIndex={isHidden ? -1 : 0}
                         onClick={() => void handleAndroidDownloadAndInstall()}
-                        className={`min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                        className={`lector-press min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors ${
                           isSepia
                             ? 'bg-[#FDF9F0] border-[#C9B38A] text-[#2F2418]'
                             : 'bg-white dark:bg-neutral-800 border-amber-500/40 text-amber-900 dark:text-amber-100'
@@ -402,7 +408,7 @@ export function AppUpdateBanner({
                     type="button"
                     tabIndex={isHidden ? -1 : 0}
                     onClick={handlePrimaryAction}
-                    className="min-h-[44px] min-w-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                    className="lector-press min-h-[44px] min-w-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                   >
                     {pwaUpdateReady ? (
                       <>
@@ -426,7 +432,7 @@ export function AppUpdateBanner({
                 type="button"
                 tabIndex={isHidden ? -1 : 0}
                 onClick={handleDismiss}
-                className={`min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                className={`lector-press min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
                   isSepia
                     ? 'border-[#D9C7A3] bg-[#F4EEDC] hover:bg-[#EAE0C8] text-[#4A3823]'
                     : 'border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200'
@@ -440,7 +446,7 @@ export function AppUpdateBanner({
                   type="button"
                   tabIndex={isHidden ? -1 : 0}
                   onClick={() => handleSkipVersion(releaseUpdate.version)}
-                  className={`min-h-[44px] min-w-[40px] px-2.5 py-1.5 text-[11px] font-medium hover:underline cursor-pointer ${
+                  className={`lector-press min-h-[44px] min-w-[40px] px-2.5 py-1.5 text-[11px] font-medium hover:underline cursor-pointer ${
                     isSepia
                       ? 'text-[#7A6246]'
                       : 'text-neutral-500 dark:text-neutral-400'

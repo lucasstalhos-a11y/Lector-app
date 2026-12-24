@@ -120,12 +120,12 @@ export const ShortcutsOverviewDialog: React.FC<ShortcutsOverviewDialogProps> = (
       className="fixed inset-0 z-[60] flex items-center justify-center pointer-events-auto"
     >
       <div
-        className="fixed inset-0 bg-neutral-900/40 backdrop-blur-[2px] transition-opacity cursor-pointer"
+        className="fixed inset-0 bg-neutral-900/45 lector-backdrop-enter cursor-pointer"
         onClick={onClose}
       />
 
       <div
-        className={`relative z-10 w-full max-w-[460px] max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl backdrop-blur-xl border shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 ${
+        className={`relative z-10 w-full max-w-[460px] max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl backdrop-blur-xl border shadow-2xl overflow-hidden lector-popover-enter ${
           isSepia
             ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
             : 'bg-white/95 dark:bg-neutral-950/95 border-slate-200/90 dark:border-white/15 text-black dark:text-white'
@@ -168,7 +168,7 @@ export const ShortcutsOverviewDialog: React.FC<ShortcutsOverviewDialogProps> = (
             onClick={onClose}
             aria-label="Close shortcuts overview"
             title="Close (Esc)"
-            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            className={`lector-press p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
               isSepia
                 ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
                 : 'text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-slate-900/[0.07] dark:hover:bg-white/12'

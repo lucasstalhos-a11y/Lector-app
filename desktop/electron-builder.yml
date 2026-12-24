@@ -24,7 +24,7 @@ mac:
       arch:
         - arm64
         - x64
-  artifactName: Lector-v1.18-mac-${arch}.${ext}
+  artifactName: Lector-v1.19-mac-${arch}.${ext}
 
 win:
   icon: resources/icon.ico
@@ -39,10 +39,10 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
-  artifactName: Lector-v1.18-win-setup.${ext}
+  artifactName: Lector-v1.19-win-setup.${ext}
 
 portable:
-  artifactName: Lector-v1.18-win-portable.${ext}
+  artifactName: Lector-v1.19-win-portable.${ext}
 
 linux:
   category: Education
@@ -55,4 +55,4 @@ linux:
     - target: deb
       arch:
         - x64
-  artifactName: Lector-v1.18-linux.${ext}
+  artifactName: Lector-v1.19-linux.${ext}

@@ -1,11 +1,13 @@
-## Lector v1.18 — What's new
+## Lector v1.19 — What's new
 
-### Galaxy S25 Ultra Layout & Adaptive Zoom Text Wrapping
-- **Adaptive Zoom Text Wrapping (Phone default, Desktop/Tablet opt-in):** Text-based PDFs now open in **Wrap Text** mode by default on phones (scanned/diagram-only pages stay in **Original PDF** with OCR). Pinching or adjusting zoom smoothly scales font size, tapers side padding and line-height, and wraps every line cleanly to the screen with zero horizontal scrolling. Desktop and tablet keep **Original PDF** as default with gentle, overflow-free `0.35×` column scaling when Wrap mode is toggled on.
-- **Full-Space S25 Ultra Reading Surface:** Borderless edge-to-edge portrait phone layout at a crisp `16px` base font, slim hairline page dividers with one-tap `Original` / `Wrap` toggles, Focus-mode top expansion up to the camera cutout safe area, hyphenated long-word wrapping, paragraph-pinned zoom/mode-switch scroll anchoring, and a balanced full-width bottom audio dock.
-- **One UI 7 Bottom Sheets & Native Android Polish:** Portrait-phone sheets (`Aa` Display & Tools, Library, Study Drawer, Word Definition, Audio Settings) now dock flush to the bottom edge with safe-area padding, a new **Page Layout** selector (`Wrap Text` / `Original PDF`), crisp `13px` Android page-jumper select, disabled native WebView pinch-zoom interference (`setTextZoom(100)`), and immediate display-cutout inset updates on rotation.
+### 60fps GPU-Composited Animations & Tactile Press Polish
+- **Locked 60fps Motion:** Replaced layout-triggering and `transition-all` animations across the reader, sheets, modals, and toolbars with GPU-composited `transform` and `opacity` transitions, plus `prefers-reduced-motion` support disabling enter animations and press scales.
+- **Zero-Reflow Progress Bars:** Switched reading progress, upload progress, and in-app update download bars from `width` updates to compositor-only `scaleX(...)` transforms with `origin-left` and `transition-transform`.
+- **Crisp Tactile Feedback:** Added subtle, responsive `.lector-press` / `.lector-press-subtle` active press states for immediate physical feedback without hurting frame pacing.
+- **Lighter Mobile Glass & Zero-Blur Scrims:** Removed costly `backdrop-blur` from full-screen modal/sheet scrims and tuned mobile glass bars (`blur(10px) saturate(1.4)` on phones, `blur(12px) saturate(1.5)` on desktop) for smoother 60fps scrolling and transitions.
+- **Production `backdrop-filter` Fix:** Reordered `-webkit-backdrop-filter` before `backdrop-filter` on `.liquid-glass-bar` rules so Vite / LightningCSS preserves frosted-glass blur in production builds.
 
 ### Downloads by Platform
-- **Android (Tablets & Phones):** `Lector-v1.18-android.apk` — update directly over v1.17 (PDFs, underlines, notes, folders & bookmarks are kept).
-- **Windows:** `Lector-v1.18-win-setup.exe` (installer) & `Lector-v1.18-win-portable.exe` (portable, no install needed).
-- **Linux:** `Lector-v1.18-linux.AppImage` & `Lector-v1.18-linux.deb`.
+- **Android (Tablets & Phones):** `Lector-v1.19-android.apk` — update directly over v1.18 (PDFs, underlines, notes, folders & bookmarks are kept).
+- **Windows:** `Lector-v1.19-win-setup.exe` (installer) & `Lector-v1.19-win-portable.exe` (portable, no install needed).
+- **Linux:** `Lector-v1.19-linux.AppImage` & `Lector-v1.19-linux.deb`.

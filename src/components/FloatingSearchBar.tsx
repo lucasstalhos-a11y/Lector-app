@@ -412,7 +412,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
         left: 'var(--sal)',
         right: 'var(--sar)',
       }}
-      className="pointer-events-none fixed z-[45] flex justify-center px-3 animate-in fade-in zoom-in-95 duration-150"
+      className="pointer-events-none fixed z-[45] flex justify-center px-3 lector-popover-enter"
     >
       <div
         className={`pointer-events-auto w-full max-w-md rounded-2xl overflow-hidden ${cardSurfaceCls}`}
@@ -466,7 +466,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                 onClick={handleClearQuery}
                 aria-label="Clear search query"
                 title="Clear"
-                className={`${
+                className={`lector-press ${
                   env.layout.isTouchFriendly
                     ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center'
                     : 'p-0.5'
@@ -488,7 +488,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setSearchAllDocs((v) => !v)}
               title="Toggle searching across all PDFs"
-              className={`shrink-0 px-2.5 ${
+              className={`lector-press shrink-0 px-2.5 ${
                 env.layout.isTouchFriendly ? 'min-h-[34px] text-[11px]' : 'py-0.5 text-[10px]'
               } rounded-full font-semibold border transition-colors cursor-pointer ${
                 effectiveSearchAll
@@ -549,7 +549,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                 onClick={handlePrev}
                 aria-label="Previous word match"
                 title="Previous match (Shift + Enter or ↑)"
-                className={`${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+                className={`lector-press ${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
               >
                 <ChevronUp className="w-4 h-4" />
               </button>
@@ -560,7 +560,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                 onClick={handleNext}
                 aria-label="Next word match"
                 title="Next match (Enter or ↓)"
-                className={`${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+                className={`lector-press ${touchBtnCls} rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
               >
                 <ChevronDown className="w-4 h-4" />
               </button>
@@ -572,7 +572,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
             onClick={onClose}
             aria-label="Close search"
             title="Close search (Esc)"
-            className={`${
+            className={`lector-press ${
               isNarrowMobile || env.layout.isTouchFriendly
                 ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
                 : touchBtnCls
@@ -595,7 +595,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setSearchAllDocs((v) => !v)}
                   title="Toggle searching across all PDFs"
-                  className={`shrink-0 px-3 min-h-[36px] rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                  className={`lector-press shrink-0 px-3 min-h-[36px] rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
                     effectiveSearchAll
                       ? isSepia
                         ? 'bg-[#8C5E2A] border-[#8C5E2A] text-[#FDF9F0]'
@@ -653,7 +653,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={handlePrev}
                 aria-label="Previous word match"
-                className={`min-w-[42px] min-h-[38px] inline-flex items-center justify-center rounded-xl disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+                className={`lector-press min-w-[42px] min-h-[38px] inline-flex items-center justify-center rounded-xl disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
               >
                 <ChevronUp className="w-4 h-4" />
               </button>
@@ -663,7 +663,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={handleNext}
                 aria-label="Next word match"
-                className={`min-w-[42px] min-h-[38px] inline-flex items-center justify-center rounded-xl disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
+                className={`lector-press min-w-[42px] min-h-[38px] inline-flex items-center justify-center rounded-xl disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${hoverBtnCls}`}
               >
                 <ChevronDown className="w-4 h-4" />
               </button>
@@ -717,7 +717,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
                   aria-selected={isActive}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => navigateToIndex(idx)}
-                  className={`w-full text-left px-3 py-2 transition-colors cursor-pointer ${
+                  className={`lector-press-subtle w-full text-left px-3 py-2 transition-colors cursor-pointer ${
                     isActive
                       ? isSepia
                         ? 'bg-[#F0E2C4]'
