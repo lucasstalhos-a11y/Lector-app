@@ -52,6 +52,10 @@ export function isNativeMobileShell(): boolean {
 }
 
 export async function syncAndroidStatusBar(theme: ReaderTheme): Promise<void> {
+  if (typeof document !== 'undefined') {
+    document.documentElement.style.colorScheme =
+      theme === 'dark' ? 'dark' : 'light';
+  }
   if (!isNativeMobileShell()) return;
   try {
     if (isAndroidNative()) {

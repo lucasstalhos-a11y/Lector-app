@@ -263,17 +263,17 @@ export function computeLayoutMetrics(params: {
   if (chromeMode === 'compact-landscape') {
     headerHeightPx = 38;
     footerHeightPx = 40;
-    readerTopPaddingPx = 48;
-    readerBottomPaddingPx = 58;
-    readerHorizontalPaddingPx = 8;
-    reflowFontBasePx = 13;
-  } else if (chromeMode === 'phone') {
-    headerHeightPx = 44;
-    footerHeightPx = 48;
-    readerTopPaddingPx = 62;
-    readerBottomPaddingPx = 74;
+    readerTopPaddingPx = 46;
+    readerBottomPaddingPx = 54;
     readerHorizontalPaddingPx = 6;
-    reflowFontBasePx = 13.5;
+    reflowFontBasePx = 14.5;
+  } else if (chromeMode === 'phone') {
+    headerHeightPx = 42;
+    footerHeightPx = 48;
+    readerTopPaddingPx = 56;
+    readerBottomPaddingPx = 70;
+    readerHorizontalPaddingPx = 4;
+    reflowFontBasePx = width >= 380 ? 16 : 15;
   } else if (chromeMode === 'tablet') {
     headerHeightPx = isLandscape ? 58 : 62;
     footerHeightPx = isLandscape ? 58 : 60;

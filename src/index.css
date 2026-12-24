@@ -315,12 +315,32 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
 @media (pointer: coarse) {
   html[data-device="phone"] input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
   html[data-device="phone"] textarea,
-  html[data-device="phone"] select,
+  html[data-device="phone"] select:not(.lector-compact-select),
   html[data-device="tablet"] input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
   html[data-device="tablet"] textarea,
-  html[data-device="tablet"] select {
+  html[data-device="tablet"] select:not(.lector-compact-select) {
     font-size: 16px;
   }
+
+  /* Keep iOS Safari safe even on compact selects, while Android renders crisp 13px tabular numbers */
+  @supports (-webkit-touch-callout: none) {
+    html[data-device="phone"] select.lector-compact-select,
+    html[data-device="tablet"] select.lector-compact-select {
+      font-size: 16px;
+    }
+  }
+}
+
+.lector-compact-select {
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.lector-reflow-paragraph {
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: auto;
+  -webkit-hyphens: auto;
 }
 
 .touch-target-min {

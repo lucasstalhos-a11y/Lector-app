@@ -1,0 +1,165 @@
+import type { DeviceType } from './environmentDetector.ts';
+import { clampZoom } from './sliderUtils.ts';
+
+export type PdfViewMode = 'auto' | 'reflow' | 'original';
+export type EffectivePageViewMode = 'reflow' | 'original';
+
+export const PDF_VIEW_MODE_STORAGE_KEY = 'lector_pdf_view_mode';
+
+const SCANNED_PLACEHOLDER_PREFIX =
+  'this pdf page contains a scanned image or figure without an embedded text layer';
+
+export function readStoredPdfViewMode(): PdfViewMode {
+  if (typeof window === 'undefined') return 'auto';
+  try {
+    const raw = window.localStorage.getItem(PDF_VIEW_MODE_STORAGE_KEY);
+    if (raw === 'reflow' || raw === 'original' || raw === 'auto') {
+      return raw;
+    }
+  } catch {
+    // Ignore storage access errors in private/restricted contexts
+  }
+  return 'auto';
+}
+
+export function saveStoredPdfViewMode(mode: PdfViewMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PDF_VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
+export function pageHasExtractableText(
+  paragraphs: ReadonlyArray<{ text: string; isPageNumber?: boolean }>
+): boolean {
+  let totalChars = 0;
+  for (const para of paragraphs) {
+    if (para.isPageNumber) continue;
+    const trimmed = (para.text || '').trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase().startsWith(SCANNED_PLACEHOLDER_PREFIX)) continue;
+    totalChars += trimmed.length;
+    if (totalChars >= 20) return true;
+  }
+  return false;
+}
+
+export function resolveEffectivePageViewMode(params: {
+  device: DeviceType;
+  preferredMode: PdfViewMode;
+  hasExactLayout: boolean;
+  hasExtractableText: boolean;
+  isScannedOrDiagramPage?: boolean;
+}): EffectivePageViewMode {
+  if (!params.hasExactLayout) {
+    return 'reflow';
+  }
+  if (!params.hasExtractableText || params.isScannedOrDiagramPage) {
+    return 'original';
+  }
+  if (params.preferredMode === 'reflow') {
+    return 'reflow';
+  }
+  if (params.preferredMode === 'original') {
+    return 'original';
+  }
+  return params.device === 'phone' ? 'reflow' : 'original';
+}
+
+export interface AdaptiveReflowStyleParams {
+  device: DeviceType;
+  isLandscape: boolean;
+  availableWidthPx: number;
+  baseColumnWidthPx: number;
+  baseFontPx: number;
+  zoom: number;
+}
+
+export interface AdaptiveReflowStyleResult {
+  fontSizePx: number;
+  lineHeight: number;
+  maxWidthPx: number;
+  paddingInlinePx: number;
+  paddingBlockPx: number;
+  isEdgeToEdge: boolean;
+  allowHorizontalOverflow: false;
+}
+
+export function computeAdaptiveReflowStyle(
+  params: AdaptiveReflowStyleParams
+): AdaptiveReflowStyleResult {
+  const zoomScale = clampZoom(params.zoom) / 100;
+  const fontSizePx = Math.round(params.baseFontPx * zoomScale * 10) / 10;
+  const safeAvail = Math.max(260, Math.round(params.availableWidthPx));
+
+  if (params.device === 'phone' && !params.isLandscape) {
+    // Full-bleed edge-to-edge phone portrait reading: text always wraps inside
+    // 100% of available phone width, with padding and line-height tapering gently
+    // as zoom increases to keep lines cohesive and maximize characters per line.
+    const t = Math.max(0, Math.min(1, (zoomScale - 1.1) / 0.7));
+    const paddingInlinePx = Math.round(18 - t * 6);
+    const lineHeightT = Math.max(0, Math.min(1, (zoomScale - 1.0) / 1.0));
+    const lineHeight = Math.round((1.62 - lineHeightT * 0.18) * 100) / 100;
+
+    return {
+      fontSizePx,
+      lineHeight,
+      maxWidthPx: safeAvail,
+      paddingInlinePx,
+      paddingBlockPx: 12,
+      isEdgeToEdge: true,
+      allowHorizontalOverflow: false,
+    };
+  }
+
+  if (params.device === 'phone' && params.isLandscape) {
+    const t = Math.max(0, Math.min(1, (zoomScale - 1.1) / 0.7));
+    const paddingInlinePx = Math.round(24 - t * 10);
+    const lineHeightT = Math.max(0, Math.min(1, (zoomScale - 1.0) / 1.0));
+    const lineHeight = Math.round((1.58 - lineHeightT * 0.16) * 100) / 100;
+    const maxWidthPx = Math.min(
+      safeAvail,
+      Math.round(Math.max(540, Math.min(720, safeAvail * 0.88)))
+    );
+
+    return {
+      fontSizePx,
+      lineHeight,
+      maxWidthPx,
+      paddingInlinePx,
+      paddingBlockPx: 12,
+      isEdgeToEdge: false,
+      allowHorizontalOverflow: false,
+    };
+  }
+
+  // Tablet & Desktop: gentle, non-aggressive column expansion strictly capped
+  // at viewport width so zooming wraps cleanly without forcing horizontal pan.
+  const base = Math.min(
+    safeAvail,
+    Math.max(320, Math.round(params.baseColumnWidthPx))
+  );
+  const expanded =
+    zoomScale >= 1
+      ? Math.round(base * (1 + (zoomScale - 1) * 0.35))
+      : Math.round(base * (1 - (1 - zoomScale) * 0.5));
+  const maxWidthPx = Math.min(safeAvail, Math.max(320, expanded));
+  const paddingInlinePx = Math.round(Math.max(20, Math.min(56, safeAvail * 0.032)));
+  const paddingBlockPx = Math.round(
+    Math.max(22, Math.min(48, 28 * Math.min(1.5, Math.max(0.85, zoomScale))))
+  );
+  const lineHeightT = Math.max(0, Math.min(1, (zoomScale - 1.2) / 1.1));
+  const lineHeight = Math.round((1.65 - lineHeightT * 0.15) * 100) / 100;
+
+  return {
+    fontSizePx,
+    lineHeight,
+    maxWidthPx,
+    paddingInlinePx,
+    paddingBlockPx,
+    isEdgeToEdge: false,
+    allowHorizontalOverflow: false,
+  };
+}

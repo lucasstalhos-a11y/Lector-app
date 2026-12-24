@@ -578,7 +578,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
     : isCompactLandscape
       ? 'fixed z-[55] w-[360px] max-w-[60vw] rounded-2xl shadow-2xl lector-sidebar-enter'
       : isPhoneBottomSheet
-        ? 'fixed inset-x-2.5 z-[55] rounded-t-3xl rounded-b-2xl shadow-2xl lector-sheet-enter'
+        ? 'fixed inset-x-0 bottom-0 z-[55] rounded-t-[24px] rounded-b-none shadow-2xl lector-sheet-enter'
         : 'fixed z-[55] w-[370px] 2xl:w-[410px] max-w-[calc(100vw-2rem)] rounded-xl shadow-lg lector-sidebar-enter';
 
   const asideInlineStyle: React.CSSProperties = shouldDockInline
@@ -594,8 +594,9 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
         }
       : isPhoneBottomSheet
         ? {
-            bottom: `calc(var(--sab) + ${bottomClearancePx}px)`,
-            maxHeight: `calc(100dvh - var(--sat) - var(--sab) - ${topClearancePx + bottomClearancePx}px)`,
+            bottom: 0,
+            paddingBottom: 'calc(var(--sab) + 0.75rem)',
+            maxHeight: 'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 3.5rem)',
             transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
             transition: sheetSwipeRef.current ? 'none' : 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
           }

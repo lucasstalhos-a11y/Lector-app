@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 env:
-  LECTOR_RELEASE_VERSION: "1.17"
-  LECTOR_SEMVER: "1.17.0"
+  LECTOR_RELEASE_VERSION: "1.18"
+  LECTOR_SEMVER: "1.18.0"
 
 permissions:
   contents: write

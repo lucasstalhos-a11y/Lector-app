@@ -29,6 +29,8 @@ import {
   ArchiveRestore,
   Loader2,
   RefreshCw,
+  WrapText,
+  FileText,
 } from 'lucide-react';
 import {
   StudyDocument,
@@ -85,6 +87,13 @@ import {
   MIN_ZOOM,
   MAX_ZOOM,
 } from './services/sliderUtils';
+import {
+  PdfViewMode,
+  pageHasExtractableText,
+  readStoredPdfViewMode,
+  resolveEffectivePageViewMode,
+  saveStoredPdfViewMode,
+} from './services/zoomReflowPolicy';
 import {
   formatSessionReadingMinutes,
   formatSessionReadingTooltip,
@@ -210,6 +219,12 @@ export default function App() {
   });
 
   const [zoom, setZoom] = useState<number>(100);
+  const [pdfViewMode, setPdfViewMode] = useState<PdfViewMode>(() =>
+    readStoredPdfViewMode()
+  );
+  useEffect(() => {
+    saveStoredPdfViewMode(pdfViewMode);
+  }, [pdfViewMode]);
   const [underlineMode, setUnderlineMode] = useState<boolean>(false);
   const [isSearchBarOpen, setIsSearchBarOpen] = useState<boolean>(false);
   const [isDocMenuOpen, setIsDocMenuOpen] = useState<boolean>(false);
@@ -825,6 +840,36 @@ export default function App() {
       ),
     [bookmarks, currentDocument.id, currentPage.pageNumber]
   );
+
+  const docHasExactPdfPages = useMemo(
+    () =>
+      currentDocument.pages.some((p) =>
+        Boolean(p.hasExactLayout && p.pageWidth && p.pageHeight)
+      ),
+    [currentDocument.pages]
+  );
+
+  const docHasReflowableText = useMemo(
+    () => currentDocument.pages.some((p) => pageHasExtractableText(p.paragraphs)),
+    [currentDocument.pages]
+  );
+
+  const canTogglePdfViewMode = docHasExactPdfPages && docHasReflowableText;
+
+  const isCurrentDocWrapped = useMemo(
+    () =>
+      resolveEffectivePageViewMode({
+        device: env.device,
+        preferredMode: pdfViewMode,
+        hasExactLayout: docHasExactPdfPages,
+        hasExtractableText: docHasReflowableText,
+      }) === 'reflow',
+    [env.device, pdfViewMode, docHasExactPdfPages, docHasReflowableText]
+  );
+
+  const handleTogglePdfViewMode = useCallback(() => {
+    setPdfViewMode(isCurrentDocWrapped ? 'original' : 'reflow');
+  }, [isCurrentDocWrapped]);
 
   const filteredSortedDocuments = useMemo(() => {
     const q = libraryQuery.trim().toLowerCase();
@@ -1834,7 +1879,7 @@ export default function App() {
           top: isCompactLandscape
             ? 'calc(var(--sat) + 0.25rem)'
             : isPhoneBar
-              ? 'calc(var(--sat) + 0.4rem)'
+              ? 'calc(var(--sat) + 0.3rem)'
               : 'calc(var(--sat) + 0.75rem)',
           left: 'calc(var(--sal) + 0.5rem)',
           right: 'calc(var(--sar) + 0.5rem)',
@@ -1846,12 +1891,12 @@ export default function App() {
         }`}
       >
         {isPhoneBar ? (
-          /* Reading-First Phone Header — 5 spacious touch controls */
+          /* Reading-First Phone Header — sleek balanced touch controls */
           <div
-            className={`liquid-glass-bar flex items-center justify-between gap-1.5 w-full max-w-[540px] overflow-x-auto no-scrollbar ${
+            className={`liquid-glass-bar flex items-center justify-between gap-1 w-full max-w-[540px] overflow-x-auto no-scrollbar ${
               isCompactLandscape
                 ? 'px-1.5 py-0.5 min-h-[40px] rounded-xl text-xs'
-                : 'px-1.5 py-0.5 min-h-[44px] rounded-2xl text-xs'
+                : 'px-1.5 py-0.5 min-h-[42px] rounded-2xl text-xs'
             } text-black dark:text-white ${
               isReaderMenusDimmed ? 'pointer-events-none' : 'pointer-events-auto'
             }`}
@@ -1871,7 +1916,7 @@ export default function App() {
                 setIsDocMenuOpen((prev) => !prev);
               }}
               className={`inline-flex items-center justify-center ${
-                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[44px] h-11'
+                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
               } rounded-xl border transition-colors shrink-0 cursor-pointer ${
                 isDocMenuOpen
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
@@ -1886,7 +1931,7 @@ export default function App() {
             <div
               title="Jump directly to page"
               className={`inline-flex items-center px-2 ${
-                isCompactLandscape ? 'min-w-[44px] h-9' : 'min-w-[44px] h-11'
+                isCompactLandscape ? 'min-w-[44px] h-9' : 'min-w-[44px] h-10'
               } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0 font-mono-num focus-within:ring-2 focus-within:ring-sky-500/60`}
             >
               <select
@@ -1910,7 +1955,7 @@ export default function App() {
                     }));
                   }
                 }}
-                className="text-base sm:text-xs font-semibold bg-transparent text-sky-800 dark:text-sky-300 focus:outline-none cursor-pointer"
+                className="lector-compact-select font-semibold bg-transparent text-sky-800 dark:text-sky-300 focus:outline-none cursor-pointer"
               >
                 {currentDocument.pages.map((p) => (
                   <option
@@ -1923,6 +1968,38 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            {/* Optional 1-tap Wrap / Original PDF Toggle (shown on PDFs with extractable text) */}
+            {canTogglePdfViewMode && (
+              <button
+                type="button"
+                aria-pressed={isCurrentDocWrapped}
+                aria-label={
+                  isCurrentDocWrapped
+                    ? 'Adaptive text wrap active — switch to original PDF layout'
+                    : 'Original PDF layout active — switch to adaptive wrapped text'
+                }
+                onClick={handleTogglePdfViewMode}
+                title={
+                  isCurrentDocWrapped
+                    ? 'Adaptive text wrap (wraps to screen on zoom) — tap for Original PDF'
+                    : 'Original PDF layout — tap for Adaptive text wrap'
+                }
+                className={`inline-flex items-center justify-center ${
+                  isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
+                } rounded-xl border transition-colors shrink-0 cursor-pointer ${
+                  isCurrentDocWrapped
+                    ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-800 dark:text-sky-200'
+                    : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 text-neutral-700 dark:text-neutral-200'
+                }`}
+              >
+                {isCurrentDocWrapped ? (
+                  <WrapText className="w-4 h-4 shrink-0" />
+                ) : (
+                  <FileText className="w-4 h-4 shrink-0" />
+                )}
+              </button>
+            )}
 
             {/* 3. Study Drawer (Notes, Outline, Bookmarks) */}
             <button
@@ -1939,7 +2016,7 @@ export default function App() {
                 setIsStudyDrawerOpen((prev) => !prev);
               }}
               className={`relative inline-flex items-center justify-center ${
-                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[44px] h-11'
+                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
               } rounded-xl transition-colors shrink-0 cursor-pointer ${
                 isStudyDrawerOpen
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 border border-sky-500/40'
@@ -1976,7 +2053,7 @@ export default function App() {
                 });
               }}
               className={`inline-flex items-center justify-center ${
-                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[44px] h-11'
+                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
               } rounded-xl transition-colors shrink-0 cursor-pointer ${
                 isSearchBarOpen
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200'
@@ -2013,8 +2090,8 @@ export default function App() {
                 setActiveSearchTarget(null);
                 setIsToolsMenuOpen((prev) => !prev);
               }}
-              className={`relative inline-flex items-center justify-center gap-1 px-2.5 ${
-                isCompactLandscape ? 'min-w-[44px] h-9 text-xs' : 'min-w-[44px] h-11 text-xs'
+              className={`relative inline-flex items-center justify-center gap-1 px-2 ${
+                isCompactLandscape ? 'min-w-[42px] h-9 text-xs' : 'min-w-[42px] h-10 text-xs'
               } rounded-xl border font-semibold transition-colors shrink-0 cursor-pointer ${
                 isToolsMenuOpen
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
@@ -2485,6 +2562,44 @@ export default function App() {
               </button>
             </div>
 
+            {canTogglePdfViewMode && (
+              <button
+                type="button"
+                aria-pressed={isCurrentDocWrapped}
+                aria-label={
+                  isCurrentDocWrapped
+                    ? 'Adaptive text wrap active — switch to original PDF layout'
+                    : 'Original PDF layout — switch to adaptive wrapped text'
+                }
+                onClick={handleTogglePdfViewMode}
+                title={
+                  isCurrentDocWrapped
+                    ? 'Adaptive text wrap active — click for Original PDF layout'
+                    : 'Original PDF layout — click to wrap text smoothly when zooming'
+                }
+                className={`inline-flex items-center justify-center gap-1 ${
+                  isCompactTopBar
+                    ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                    : env.isTablet
+                      ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                      : 'px-2 py-1.5'
+                } rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                  isCurrentDocWrapped
+                    ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
+                    : 'bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400'
+                }`}
+              >
+                {isCurrentDocWrapped ? (
+                  <WrapText className="w-4 h-4 shrink-0" />
+                ) : (
+                  <FileText className="w-4 h-4 shrink-0" />
+                )}
+                <span className="hidden 2xl:inline text-xs font-semibold">
+                  {isCurrentDocWrapped ? 'Wrap' : 'PDF'}
+                </span>
+              </button>
+            )}
+
             <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
             {/* Shortcuts Overview Dialog Trigger */}
@@ -2629,10 +2744,7 @@ export default function App() {
           style={
             env.isPhone && !isCompactLandscape
               ? {
-                  paddingTop: 'calc(var(--sat) + 1rem)',
-                  paddingLeft: 'calc(var(--sal) + 0.5rem)',
-                  paddingRight: 'calc(var(--sar) + 0.5rem)',
-                  paddingBottom: 'calc(var(--sab) + 0.5rem)',
+                  padding: 0,
                 }
               : {
                   paddingTop: `calc(var(--sat) + ${env.layout.headerHeightPx + (isCompactLandscape ? 12 : 20)}px)`,
@@ -2655,21 +2767,31 @@ export default function App() {
             }}
           />
           <div
-            style={{
-              maxHeight:
-                'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset) - 2rem)',
-              transform:
-                toolsDragY > 0 ? `translateY(${toolsDragY}px)` : undefined,
-              transition:
-                toolsDragY === 0 ? 'transform 180ms ease-out' : undefined,
-            }}
-            className={`relative z-10 w-full ${
-              isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'
-            } overflow-y-auto overscroll-contain liquid-glass-bar p-3.5 text-xs text-black dark:text-white space-y-3 ${
+            style={
               env.isPhone && !isCompactLandscape
-                ? 'rounded-t-2xl sm:rounded-2xl lector-sheet-enter'
-                : 'rounded-2xl animate-in fade-in zoom-in-95 duration-150'
-            }`}
+                ? {
+                    maxHeight:
+                      'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 2.5rem)',
+                    paddingBottom: 'calc(var(--sab) + 1rem)',
+                    transform:
+                      toolsDragY > 0 ? `translateY(${toolsDragY}px)` : undefined,
+                    transition:
+                      toolsDragY === 0 ? 'transform 180ms ease-out' : undefined,
+                  }
+                : {
+                    maxHeight:
+                      'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset) - 2rem)',
+                    transform:
+                      toolsDragY > 0 ? `translateY(${toolsDragY}px)` : undefined,
+                    transition:
+                      toolsDragY === 0 ? 'transform 180ms ease-out' : undefined,
+                  }
+            }
+            className={`relative z-10 w-full ${
+              env.isPhone && !isCompactLandscape
+                ? 'max-w-none rounded-t-[24px] rounded-b-none px-4 pt-3.5 lector-sheet-enter'
+                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} p-3.5 rounded-2xl animate-in fade-in zoom-in-95 duration-150`
+            } overflow-y-auto overscroll-contain liquid-glass-bar text-xs text-black dark:text-white space-y-3`}
           >
             {env.isPhone && !isCompactLandscape && (
               <div
@@ -2815,6 +2937,53 @@ export default function App() {
                 <span className="truncate">Focus</span>
               </button>
             </div>
+
+            {canTogglePdfViewMode && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                    Page Layout
+                  </span>
+                  <span className="text-[10px] text-neutral-500 dark:text-neutral-400">
+                    {isCurrentDocWrapped
+                      ? 'Text wraps cleanly on zoom'
+                      : 'Exact PDF layout with pan'}
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label="PDF page layout mode"
+                  className="grid grid-cols-2 gap-1 p-1 bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={isCurrentDocWrapped}
+                    onClick={() => setPdfViewMode('reflow')}
+                    className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      isCurrentDocWrapped
+                        ? 'bg-white dark:bg-sky-500/30 text-sky-900 dark:text-sky-100 shadow-xs ring-1 ring-sky-500/35'
+                        : 'text-neutral-600 dark:text-neutral-300'
+                    }`}
+                  >
+                    <WrapText className="w-3.5 h-3.5 shrink-0" />
+                    <span>Wrap Text</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!isCurrentDocWrapped}
+                    onClick={() => setPdfViewMode('original')}
+                    className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      !isCurrentDocWrapped
+                        ? 'bg-white dark:bg-sky-500/30 text-sky-900 dark:text-sky-100 shadow-xs ring-1 ring-sky-500/35'
+                        : 'text-neutral-600 dark:text-neutral-300'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>Original PDF</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div
               className={
@@ -3026,10 +3195,7 @@ export default function App() {
           style={
             env.isPhone && !isCompactLandscape
               ? {
-                  paddingTop: 'calc(var(--sat) + 1rem)',
-                  paddingLeft: 'calc(var(--sal) + 0.5rem)',
-                  paddingRight: 'calc(var(--sar) + 0.5rem)',
-                  paddingBottom: 'calc(var(--sab) + 0.5rem)',
+                  padding: 0,
                 }
               : {
                   paddingTop: `calc(var(--sat) + ${env.layout.headerHeightPx + (isCompactLandscape ? 10 : 18)}px)`,
@@ -3059,21 +3225,23 @@ export default function App() {
 
           <div
             ref={docMenuRef}
-            style={{
-              maxHeight:
-                'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset) - 2rem)',
-            }}
-            className={`relative z-10 w-full ${
-              isCompactLandscape
-                ? 'max-w-[540px]'
-                : env.isPhone
-                  ? 'max-w-[440px]'
-                  : 'max-w-[440px]'
-            } border shadow-2xl overflow-hidden flex flex-col ${
+            style={
               env.isPhone && !isCompactLandscape
-                ? 'rounded-t-2xl sm:rounded-2xl lector-sheet-enter'
-                : 'rounded-2xl animate-in fade-in zoom-in-95 duration-150'
-            } ${
+                ? {
+                    maxHeight:
+                      'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 2.5rem)',
+                    paddingBottom: 'calc(var(--sab) + 0.75rem)',
+                  }
+                : {
+                    maxHeight:
+                      'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset) - 2rem)',
+                  }
+            }
+            className={`relative z-10 w-full ${
+              env.isPhone && !isCompactLandscape
+                ? 'max-w-none rounded-t-[24px] rounded-b-none lector-sheet-enter'
+                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} rounded-2xl animate-in fade-in zoom-in-95 duration-150`
+            } border shadow-2xl overflow-hidden flex flex-col ${
               isSepia
                 ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
                 : 'bg-white dark:bg-black border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
@@ -3634,6 +3802,8 @@ export default function App() {
             activeSearchTarget={activeSearchTarget}
             zoom={zoom}
             onZoomChange={setZoom}
+            pdfViewMode={pdfViewMode}
+            onPdfViewModeChange={setPdfViewMode}
             underlineMode={underlineMode}
             onToggleUnderlineMode={handleToggleUnderlineMode}
             isFocusDimmed={isReaderMenusDimmed}

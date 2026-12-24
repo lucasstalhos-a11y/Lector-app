@@ -1,11 +1,13 @@
 package com.studielasare.lectorai;
 
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -28,6 +30,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LectorUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         enableEdgeToEdgeDisplay();
+        configureWebViewForReader();
         installEdgeToEdgeInsetForwarder();
     }
 
@@ -35,6 +38,17 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         enableEdgeToEdgeDisplay();
+        configureWebViewForReader();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        enableEdgeToEdgeDisplay();
+        Window window = getWindow();
+        if (window != null) {
+            ViewCompat.requestApplyInsets(window.getDecorView());
+        }
     }
 
     @Override
@@ -43,6 +57,24 @@ public class MainActivity extends BridgeActivity {
         if (hasFocus) {
             enableEdgeToEdgeDisplay();
         }
+    }
+
+    private void configureWebViewForReader() {
+        if (getBridge() == null) {
+            return;
+        }
+        getBridge().executeOnMainThread(() -> {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView == null) {
+                return;
+            }
+            WebSettings settings = webView.getSettings();
+            // Let Lector handle adaptive pinch-to-zoom and text wrapping without WebView interference
+            settings.setSupportZoom(false);
+            settings.setBuiltInZoomControls(false);
+            settings.setDisplayZoomControls(false);
+            settings.setTextZoom(100);
+        });
     }
 
     private void enableEdgeToEdgeDisplay() {
@@ -61,6 +93,9 @@ public class MainActivity extends BridgeActivity {
             controller.setSystemBarsBehavior(
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             );
+            int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            boolean isNightMode = nightMask == Configuration.UI_MODE_NIGHT_YES;
+            controller.setAppearanceLightNavigationBars(!isNightMode);
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -125,12 +160,14 @@ public class MainActivity extends BridgeActivity {
                 @Override
                 public void onPageCommitVisible(WebView view, String url) {
                     super.onPageCommitVisible(view, url);
+                    configureWebViewForReader();
                     injectSafeAreaCssVars();
                 }
 
                 @Override
                 public void onPageLoaded(WebView webView) {
                     super.onPageLoaded(webView);
+                    configureWebViewForReader();
                     injectSafeAreaCssVars();
                 }
             });

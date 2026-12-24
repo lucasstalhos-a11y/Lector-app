@@ -35,6 +35,11 @@ import {
   INITIAL_GLOSSARY,
 } from '../src/data/demoDocuments.ts';
 import { detectEnvironmentFromSignals } from '../src/services/environmentDetector.ts';
+import {
+  pageHasExtractableText,
+  resolveEffectivePageViewMode,
+  computeAdaptiveReflowStyle,
+} from '../src/services/zoomReflowPolicy.ts';
 
 test('TTS Citation Detection: identifies APA, IEEE, Harvard, MLA & Swedish legal citations while preserving non-citations', () => {
   // Academic citations should return true
@@ -1015,7 +1020,30 @@ test('Environment Detector: accurately classifies phone, tablet, desktop monitor
   assert.ok(phonePortrait.layout.minTouchTargetPx >= 44);
   assert.ok(phonePortrait.layout.headerHeightPx <= 44);
   assert.ok(phonePortrait.layout.footerHeightPx <= 48);
-  assert.ok(phonePortrait.layout.reflowFontBasePx <= 14);
+  assert.ok(
+    phonePortrait.layout.reflowFontBasePx >= 15 &&
+      phonePortrait.layout.reflowFontBasePx <= 16.5
+  );
+
+  // 1b. Samsung Galaxy S25 Ultra Portrait (412x915 CSS px, high-DPI Android native)
+  const s25UltraPortrait = detectEnvironmentFromSignals({
+    width: 412,
+    height: 915,
+    dpr: 3.5,
+    coarsePointer: true,
+    finePointer: false,
+    canHover: false,
+    maxTouchPoints: 5,
+    orientationType: 'portrait-primary',
+    userAgent: 'Mozilla/5.0 (Linux; Android 15; SM-S938B) Mobile',
+    isNativeCapacitor: true,
+    capacitorPlatform: 'android',
+  });
+  assert.equal(s25UltraPortrait.device, 'phone');
+  assert.equal(s25UltraPortrait.orientation, 'portrait');
+  assert.equal(s25UltraPortrait.layout.reflowFontBasePx, 16);
+  assert.ok(s25UltraPortrait.layout.headerHeightPx <= 44);
+  assert.ok(s25UltraPortrait.layout.minTouchTargetPx >= 44);
 
   // 2. Same Phone rotated horizontally into Landscape (including large 932x430 modern phones)
   const phoneLandscape = detectEnvironmentFromSignals({
@@ -1043,7 +1071,10 @@ test('Environment Detector: accurately classifies phone, tablet, desktop monitor
     phoneLandscape.layout.readerTopPaddingPx <
       phonePortrait.layout.readerTopPaddingPx
   );
-  assert.ok(phoneLandscape.layout.reflowFontBasePx <= 13.5);
+  assert.ok(
+    phoneLandscape.layout.reflowFontBasePx >= 14 &&
+      phoneLandscape.layout.reflowFontBasePx <= 15
+  );
 
   // 3. Tablet in Portrait (iPadOS / Android tablet in browser)
   const tabletPortrait = detectEnvironmentFromSignals({
@@ -4841,6 +4872,184 @@ test('App Updater: version comparison, release highlight extraction, asset selec
   assert.equal(isVersionSkipped('1.14', '1.14.0'), true);
   assert.equal(isVersionSkipped('1.15', '1.14.0'), false);
   assert.equal(isVersionSkipped('1.14', null), false);
+});
+
+test('Zoom Reflow Policy: defaults phones to adaptive wrap, preserves desktop/tablet PDF view, and prevents horizontal overflow across 50%-250% zoom', () => {
+  // 1. Extractable text detection ignores page numbers & scanned placeholder text
+  assert.equal(
+    pageHasExtractableText([
+      { text: '12', isPageNumber: true },
+      { text: '   ' },
+    ]),
+    false
+  );
+  assert.equal(
+    pageHasExtractableText([
+      {
+        text: 'This PDF page contains a scanned image or figure without an embedded text layer.',
+      },
+    ]),
+    false
+  );
+  assert.equal(
+    pageHasExtractableText([
+      {
+        text: 'Hemoglobin binds oxygen cooperatively across its four subunits.',
+      },
+    ]),
+    true
+  );
+
+  // 2. Auto view-mode defaults: phone -> reflow, tablet/desktop -> original PDF, scanned -> original everywhere
+  assert.equal(
+    resolveEffectivePageViewMode({
+      device: 'phone',
+      preferredMode: 'auto',
+      hasExactLayout: true,
+      hasExtractableText: true,
+    }),
+    'reflow'
+  );
+  assert.equal(
+    resolveEffectivePageViewMode({
+      device: 'tablet',
+      preferredMode: 'auto',
+      hasExactLayout: true,
+      hasExtractableText: true,
+    }),
+    'original'
+  );
+  assert.equal(
+    resolveEffectivePageViewMode({
+      device: 'desktop',
+      preferredMode: 'auto',
+      hasExactLayout: true,
+      hasExtractableText: true,
+    }),
+    'original'
+  );
+  assert.equal(
+    resolveEffectivePageViewMode({
+      device: 'phone',
+      preferredMode: 'reflow',
+      hasExactLayout: true,
+      hasExtractableText: false,
+      isScannedOrDiagramPage: true,
+    }),
+    'original'
+  );
+  assert.equal(
+    resolveEffectivePageViewMode({
+      device: 'desktop',
+      preferredMode: 'reflow',
+      hasExactLayout: true,
+      hasExtractableText: true,
+    }),
+    'reflow'
+  );
+  assert.equal(
+    resolveEffectivePageViewMode({
+      device: 'phone',
+      preferredMode: 'original',
+      hasExactLayout: true,
+      hasExtractableText: true,
+    }),
+    'original'
+  );
+  assert.equal(
+    resolveEffectivePageViewMode({
+      device: 'desktop',
+      preferredMode: 'original',
+      hasExactLayout: false,
+      hasExtractableText: true,
+    }),
+    'reflow'
+  );
+
+  // 3. Phone portrait (S25 Ultra 412px): edge-to-edge full width, tapering padding & lineHeight, zero overflow
+  const zooms = [75, 100, 150, 200, 250];
+  const s25At100 = computeAdaptiveReflowStyle({
+    device: 'phone',
+    isLandscape: false,
+    availableWidthPx: 412,
+    baseColumnWidthPx: 404,
+    baseFontPx: 16,
+    zoom: 100,
+  });
+  const s25At200 = computeAdaptiveReflowStyle({
+    device: 'phone',
+    isLandscape: false,
+    availableWidthPx: 412,
+    baseColumnWidthPx: 404,
+    baseFontPx: 16,
+    zoom: 200,
+  });
+  assert.equal(s25At100.isEdgeToEdge, true);
+  assert.equal(s25At100.maxWidthPx, 412);
+  assert.equal(s25At100.fontSizePx, 16);
+  assert.equal(s25At200.fontSizePx, 32);
+  assert.ok(s25At200.paddingInlinePx < s25At100.paddingInlinePx);
+  assert.ok(s25At200.lineHeight < s25At100.lineHeight);
+  for (const z of zooms) {
+    const s = computeAdaptiveReflowStyle({
+      device: 'phone',
+      isLandscape: false,
+      availableWidthPx: 412,
+      baseColumnWidthPx: 404,
+      baseFontPx: 16,
+      zoom: z,
+    });
+    assert.ok(s.maxWidthPx <= 412);
+    assert.equal(s.allowHorizontalOverflow, false);
+  }
+
+  // 4. Phone landscape (S25 Ultra 915px): centered measure, never overflows
+  for (const z of zooms) {
+    const s = computeAdaptiveReflowStyle({
+      device: 'phone',
+      isLandscape: true,
+      availableWidthPx: 903,
+      baseColumnWidthPx: 680,
+      baseFontPx: 14.5,
+      zoom: z,
+    });
+    assert.equal(s.isEdgeToEdge, false);
+    assert.ok(s.maxWidthPx <= 720 && s.maxWidthPx <= 903);
+    assert.equal(s.allowHorizontalOverflow, false);
+  }
+
+  // 5. Desktop (1440px) & Tablet (820px): gentle 0.35x column growth, strictly capped at availableWidthPx
+  const desk100 = computeAdaptiveReflowStyle({
+    device: 'desktop',
+    isLandscape: true,
+    availableWidthPx: 1392,
+    baseColumnWidthPx: 700,
+    baseFontPx: 16,
+    zoom: 100,
+  });
+  const desk200 = computeAdaptiveReflowStyle({
+    device: 'desktop',
+    isLandscape: true,
+    availableWidthPx: 1392,
+    baseColumnWidthPx: 700,
+    baseFontPx: 16,
+    zoom: 200,
+  });
+  assert.equal(desk100.maxWidthPx, 700);
+  assert.equal(desk200.maxWidthPx, Math.round(700 * 1.35));
+  assert.ok(desk200.maxWidthPx < 1392);
+  for (const z of zooms) {
+    const tab = computeAdaptiveReflowStyle({
+      device: 'tablet',
+      isLandscape: false,
+      availableWidthPx: 784,
+      baseColumnWidthPx: 737,
+      baseFontPx: 15.5,
+      zoom: z,
+    });
+    assert.ok(tab.maxWidthPx <= 784);
+    assert.equal(tab.allowHorizontalOverflow, false);
+  }
 });
 
 

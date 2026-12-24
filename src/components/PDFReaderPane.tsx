@@ -21,6 +21,8 @@ import {
   ScanText,
   Minus,
   Plus,
+  WrapText,
+  FileText,
 } from 'lucide-react';
 import {
   StudyDocument,
@@ -106,6 +108,13 @@ import {
   computeScrubTargetPage,
   shouldToggleImmersiveOnTap,
 } from '../services/mobileReaderUtils';
+import type { DeviceType } from '../services/environmentDetector';
+import {
+  PdfViewMode,
+  computeAdaptiveReflowStyle,
+  pageHasExtractableText,
+  resolveEffectivePageViewMode,
+} from '../services/zoomReflowPolicy';
 import { useEnvironment } from '../hooks/useEnvironment';
 
 function readSafeAreaInsetsPx(): {
@@ -156,6 +165,8 @@ export interface PDFReaderPaneProps {
   activeSearchTarget: ActiveSearchTarget | null;
   zoom: number;
   onZoomChange?: (nextZoom: number) => void;
+  pdfViewMode?: PdfViewMode;
+  onPdfViewModeChange?: (mode: PdfViewMode) => void;
   underlineMode: boolean;
   onToggleUnderlineMode: () => void;
   isFocusDimmed?: boolean;
@@ -288,6 +299,11 @@ interface PageArticleProps {
   availableReaderWidthPx: number;
   reflowFontBasePx: number;
   isPhoneViewport: boolean;
+  deviceType: DeviceType;
+  isLandscapeViewport: boolean;
+  pdfViewMode: PdfViewMode;
+  onSwitchToOriginalPdf?: (pageNumber: number) => void;
+  onSwitchToReflow?: (pageNumber: number) => void;
   readerTheme: ReaderTheme;
   paperThemeClasses: string;
   pdfProxy: PDFDocumentProxy | null;
@@ -387,6 +403,11 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
     availableReaderWidthPx,
     reflowFontBasePx,
     isPhoneViewport,
+    deviceType,
+    isLandscapeViewport,
+    pdfViewMode,
+    onSwitchToOriginalPdf,
+    onSwitchToReflow,
     readerTheme,
     paperThemeClasses,
     pdfProxy,
@@ -418,13 +439,25 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
     const isActivelyPlaying =
       activeSpeechParaId !== null && !activeSpeechIsPaused;
 
-    const isExactPdfPage = Boolean(
+    const hasExactLayout = Boolean(
       page.pageWidth &&
         page.pageHeight &&
         page.pageWidth > 0 &&
         page.pageHeight > 0 &&
         (page.hasExactLayout || Boolean(pdfProxy))
     );
+    const hasExtractableText = useMemo(
+      () => pageHasExtractableText(page.paragraphs),
+      [page.paragraphs]
+    );
+    const effectiveViewMode = resolveEffectivePageViewMode({
+      device: deviceType,
+      preferredMode: pdfViewMode,
+      hasExactLayout,
+      hasExtractableText,
+      isScannedOrDiagramPage: Boolean(page.hasScannedDiagram && !hasExtractableText),
+    });
+    const isExactPdfPage = effectiveViewMode === 'original' && hasExactLayout;
 
     const exactSheetRef = useRef<HTMLDivElement | null>(null);
     const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1312,6 +1345,21 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                 : `${docTitle} · Page ${page.pageNumber}/${docPageCount}`}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              {hasExtractableText && onSwitchToReflow && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchToReflow(page.pageNumber)}
+                  title="Switch to adaptive wrapped text that fits the screen on zoom"
+                  className={`inline-flex items-center justify-center gap-1 font-medium border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 rounded-lg transition-colors cursor-pointer ${
+                    isPhoneViewport
+                      ? 'min-h-[34px] px-2.5 py-1 text-[11px]'
+                      : 'px-2 py-1 text-[11px]'
+                  }`}
+                >
+                  <WrapText className="w-3.5 h-3.5" />
+                  <span>Wrap</span>
+                </button>
+              )}
               {pdfProxy && onScanPageOcr && (
                 <button
                   type="button"
@@ -1422,67 +1470,127 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       docCourseCode === 'TEXT' ||
       page.paragraphs.some((p) => p.text.trim() === trimmedPageTitle);
 
-    const fitArticleBaseWidth =
-      availableReaderWidthPx > 0
-        ? Math.min(portraitBaseWidthPx, Math.max(260, availableReaderWidthPx))
-        : portraitBaseWidthPx;
-    const scaledArticleWidth = Math.round(fitArticleBaseWidth * zoomScale);
-    const effectiveFontSizePx =
-      Math.round(reflowFontBasePx * zoomScale * 10) / 10;
+    const reflowStyle = computeAdaptiveReflowStyle({
+      device: deviceType,
+      isLandscape: isLandscapeViewport,
+      availableWidthPx:
+        availableReaderWidthPx > 0 ? availableReaderWidthPx : portraitBaseWidthPx,
+      baseColumnWidthPx: portraitBaseWidthPx,
+      baseFontPx: reflowFontBasePx,
+      zoom,
+    });
+    const isEdgeToEdgePhone = reflowStyle.isEdgeToEdge;
+    const useLeftAlign = isPhoneViewport || zoom > 140;
 
     return (
       <article
         lang={docLang.slice(0, 2)}
         ref={(el) => registerPageRef(page.pageNumber, el)}
-        style={{
-          fontSize: `${effectiveFontSizePx}px`,
-          width: '100%',
-          maxWidth: `${scaledArticleWidth}px`,
-          minHeight: isPhoneViewport
-            ? undefined
-            : `${Math.round(900 * zoomScale)}px`,
-          paddingBlock: isPhoneViewport
-            ? '12px'
-            : 'clamp(22px, 2.75em, 64px)',
-          paddingInline: isPhoneViewport
-            ? '14px'
-            : 'clamp(20px, 3.5em, 84px)',
-        }}
-        className={`mx-auto rounded-md border shadow-md flex flex-col justify-between transition-colors ${paperThemeClasses}`}
+        style={
+          isEdgeToEdgePhone
+            ? {
+                fontSize: `${reflowStyle.fontSizePx}px`,
+                width: '100%',
+                maxWidth: '100%',
+                paddingBlock: `${reflowStyle.paddingBlockPx}px`,
+                paddingInline: `${reflowStyle.paddingInlinePx}px`,
+              }
+            : {
+                fontSize: `${reflowStyle.fontSizePx}px`,
+                width: '100%',
+                maxWidth: `${reflowStyle.maxWidthPx}px`,
+                minHeight: isPhoneViewport
+                  ? undefined
+                  : `${Math.round(720 * Math.min(1.4, zoomScale))}px`,
+                paddingBlock: `${reflowStyle.paddingBlockPx}px`,
+                paddingInline: `${reflowStyle.paddingInlinePx}px`,
+              }
+        }
+        className={
+          isEdgeToEdgePhone
+            ? 'w-full border-0 shadow-none rounded-none bg-transparent flex flex-col transition-colors'
+            : `mx-auto rounded-md border shadow-md flex flex-col justify-between transition-colors ${paperThemeClasses}`
+        }
       >
         <div>
-          {/* Clean minimal page top bar */}
+          {/* Clean minimal page top bar / hairline page divider on full-bleed phone */}
           <div
-            className={`flex items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-800 font-sans text-neutral-500 dark:text-neutral-400 ${
-              isPhoneViewport
-                ? 'pb-2 mb-3 text-[11px]'
-                : 'pb-3 mb-6 text-[11px]'
+            className={`flex items-center justify-between gap-2 border-b ${
+              readerTheme === 'sepia'
+                ? 'border-[#3A2E21]/15 text-[#5A4834]'
+                : 'border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400'
+            } font-sans ${
+              isEdgeToEdgePhone
+                ? 'pb-2 mb-2.5 text-[11px]'
+                : isPhoneViewport
+                  ? 'pb-2 mb-3 text-[11px]'
+                  : 'pb-3 mb-6 text-[11px]'
             }`}
           >
             <span className="truncate font-medium">
-              {isPhoneViewport ? `Page ${page.pageNumber}/${docPageCount}` : docTitle}
+              {isPhoneViewport
+                ? `Page ${page.pageNumber} of ${docPageCount}`
+                : docTitle}
             </span>
 
+            <div className="flex items-center gap-1.5 shrink-0">
+              {hasExactLayout && onSwitchToOriginalPdf && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchToOriginalPdf(page.pageNumber)}
+                  title="View original PDF page layout (tables, figures & exact formatting)"
+                  className={`inline-flex items-center justify-center gap-1 font-medium border ${
+                    readerTheme === 'sepia'
+                      ? 'border-[#3A2E21]/20 bg-[#FAF5E8]/80 text-[#4A3823] hover:bg-[#EFE6D0]'
+                      : 'border-neutral-300 dark:border-neutral-700 bg-white/85 dark:bg-neutral-900/85 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200'
+                  } rounded-lg transition-colors cursor-pointer ${
+                    isPhoneViewport
+                      ? 'min-h-[32px] px-2 py-1 text-[11px]'
+                      : 'px-2 py-1 text-[11px]'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Original</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onStartReadingPage(page.pageNumber)}
+                className={`inline-flex items-center justify-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
+                  isPhoneViewport
+                    ? 'min-h-[32px] px-2.5 py-1 text-[11px]'
+                    : 'px-2.5 py-1 text-[11px]'
+                }`}
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>Read</span>
+              </button>
+            </div>
+          </div>
+
+          {hasExactLayout && page.hasScannedDiagram && onSwitchToOriginalPdf && (
             <button
               type="button"
-              onClick={() => onStartReadingPage(page.pageNumber)}
-              className={`inline-flex items-center justify-center gap-1 font-medium bg-sky-600 hover:bg-sky-500 text-white rounded-lg transition-colors cursor-pointer shrink-0 ${
-                isPhoneViewport
-                  ? 'min-h-[34px] px-2.5 py-1 text-[11px]'
-                  : 'px-2.5 py-1 text-[11px]'
+              onClick={() => onSwitchToOriginalPdf(page.pageNumber)}
+              className={`mb-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-sans font-medium border cursor-pointer transition-colors ${
+                readerTheme === 'sepia'
+                  ? 'bg-[#EFE6D0] border-[#3A2E21]/20 text-[#4A3823]'
+                  : 'bg-sky-50 dark:bg-sky-500/15 border-sky-200 dark:border-sky-400/30 text-sky-800 dark:text-sky-200'
               }`}
             >
-              <Volume2 className="w-3.5 h-3.5" />
-              <span>Read</span>
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              <span>Includes diagram · View original page</span>
             </button>
-          </div>
+          )}
 
           {/* Only render chapter heading if it is a genuine non-duplicated chapter title */}
           {!isSyntheticPageNumberTitle && (
             <h2
-              className={`w-full max-w-[62ch] mx-auto font-bold tracking-tight leading-snug text-balance text-black dark:text-white ${
+              className={`${
+                isPhoneViewport ? 'w-full' : 'w-full max-w-[62ch] mx-auto'
+              } font-bold tracking-tight leading-snug text-balance text-black dark:text-white lector-reflow-paragraph ${
                 isPhoneViewport
-                  ? 'text-[1.16em] mb-[0.75em]'
+                  ? 'text-[1.16em] mb-[0.7em]'
                   : 'text-[1.35em] mb-[1.15em]'
               }`}
             >
@@ -1490,11 +1598,11 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
             </h2>
           )}
 
-          {/* Paragraphs — left-aligned & compactly scaled on phones to prevent wide word gaps, editorial justified on tablet/desktop */}
+          {/* Paragraphs — adaptive zoom wrapping, hyphenation & full width on phones */}
           <div
             className={`${
-              isPhoneViewport ? 'space-y-3' : 'space-y-4'
-            } font-reader w-full max-w-[62ch] mx-auto`}
+              isPhoneViewport ? 'space-y-3 w-full' : 'space-y-4 w-full max-w-[62ch] mx-auto'
+            } font-reader`}
           >
             {page.paragraphs
               .filter((para) => !isParagraphCornerPageNumber(para))
@@ -1510,10 +1618,9 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                   onTouchEnd={() =>
                     onTextMouseUp(page.pageNumber, para.id, para.text, 'touch')
                   }
-                  className={`${
-                    isPhoneViewport
-                      ? 'leading-[1.58] text-left'
-                      : 'leading-relaxed text-justify'
+                  style={{ lineHeight: reflowStyle.lineHeight }}
+                  className={`lector-reflow-paragraph ${
+                    useLeftAlign ? 'text-left' : 'text-justify'
                   } transition-colors duration-150 ${
                     para.isHeading
                       ? 'font-bold text-[1.1em] tracking-tight pt-1.5 font-display text-black dark:text-white'
@@ -1526,18 +1633,20 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
           </div>
         </div>
 
-        {/* Page footer */}
-        <div
-          className={`border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-end font-sans text-neutral-500 dark:text-neutral-400 ${
-            isPhoneViewport
-              ? 'pt-3 mt-4 text-[10px]'
-              : 'pt-8 mt-8 text-[11px]'
-          }`}
-        >
-          <span className="font-mono-num font-semibold shrink-0">
-            {page.pageNumber} / {docPageCount}
-          </span>
-        </div>
+        {/* Page footer (omitted on full-bleed phone where progress scrubber & hairline top strip show page info) */}
+        {!isEdgeToEdgePhone && (
+          <div
+            className={`border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-end font-sans text-neutral-500 dark:text-neutral-400 ${
+              isPhoneViewport
+                ? 'pt-3 mt-4 text-[10px]'
+                : 'pt-8 mt-8 text-[11px]'
+            }`}
+          >
+            <span className="font-mono-num font-semibold shrink-0">
+              {page.pageNumber} / {docPageCount}
+            </span>
+          </div>
+        )}
       </article>
     );
   },
@@ -1589,6 +1698,9 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       prev.availableReaderWidthPx === next.availableReaderWidthPx &&
       prev.reflowFontBasePx === next.reflowFontBasePx &&
       prev.isPhoneViewport === next.isPhoneViewport &&
+      prev.deviceType === next.deviceType &&
+      prev.isLandscapeViewport === next.isLandscapeViewport &&
+      prev.pdfViewMode === next.pdfViewMode &&
       prev.readerTheme === next.readerTheme &&
       prev.paperThemeClasses === next.paperThemeClasses &&
       prev.pdfProxy === next.pdfProxy &&
@@ -1621,6 +1733,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   activeSearchTarget,
   zoom,
   onZoomChange,
+  pdfViewMode = 'auto',
+  onPdfViewModeChange,
   underlineMode,
   isFocusDimmed = false,
   onExitFocusDimmed,
@@ -1782,6 +1896,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   } | null>(null);
   const pendingZoomAnchorRef = useRef<{
     pageNumber: number;
+    paragraphId?: string;
     fracX: number;
     fracY: number;
     clientX: number;
@@ -1867,6 +1982,34 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     [currentDocument.pages]
   );
 
+  const hasAnyRenderedExactPage = useMemo(
+    () =>
+      currentDocument.pages.some((p) => {
+        const pageHasExact = Boolean(
+          p.pageWidth &&
+            p.pageHeight &&
+            p.pageWidth > 0 &&
+            p.pageHeight > 0 &&
+            (p.hasExactLayout || Boolean(activePdfProxy))
+        );
+        if (!pageHasExact) return false;
+        const extractable = pageHasExtractableText(p.paragraphs);
+        return (
+          resolveEffectivePageViewMode({
+            device: env.device,
+            preferredMode: pdfViewMode,
+            hasExactLayout: pageHasExact,
+            hasExtractableText: extractable,
+            isScannedOrDiagramPage: Boolean(p.hasScannedDiagram && !extractable),
+          }) === 'original'
+        );
+      }),
+    [currentDocument.pages, activePdfProxy, env.device, pdfViewMode]
+  );
+
+  const isPhoneEdgeToEdgeReflow =
+    env.isPhone && !env.isLandscape && !hasAnyRenderedExactPage;
+
   const docTextStats = useMemo(() => {
     const counts = currentDocument.pages.map((p) =>
       p.paragraphs
@@ -1907,7 +2050,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
     const updateWidth = () => {
       const safe = readSafeAreaInsetsPx();
-      const pad = env.layout.readerHorizontalPaddingPx * 2 + safe.left + safe.right;
+      const pad = isPhoneEdgeToEdgeReflow
+        ? safe.left + safe.right
+        : env.layout.readerHorizontalPaddingPx * 2 + safe.left + safe.right;
       const next = Math.max(260, Math.floor(el.clientWidth - pad));
       setMeasuredReaderWidth((prev) => (Math.abs(prev - next) >= 4 ? next : prev));
     };
@@ -1924,7 +2069,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [env.layout.readerHorizontalPaddingPx, env.orientation]);
+  }, [env.layout.readerHorizontalPaddingPx, env.orientation, isPhoneEdgeToEdgeReflow]);
 
   useEffect(() => {
     if ((!isPhoneAudioBar || isFocusDimmed) && isAudioSettingsOpen) {
@@ -2621,10 +2766,134 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     scrollElementIntoReaderView,
   ]);
 
+  const captureReadingAnchorAtPoint = useCallback(
+    (clientX: number, clientY: number, lockedCenterX: boolean) => {
+      let bestParaId: string | undefined;
+      let bestParaPageNum: number | null = null;
+      let bestParaRect: DOMRect | null = null;
+      let bestParaDist = Infinity;
+
+      for (const [paraId, el] of Object.entries(paragraphRefs.current)) {
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        const dist =
+          clientY >= rect.top && clientY <= rect.bottom
+            ? 0
+            : Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
+        if (dist < bestParaDist) {
+          bestParaDist = dist;
+          bestParaId = paraId;
+          const rawPage = Number(el.dataset.pageNumber);
+          bestParaPageNum = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : null;
+          bestParaRect = rect;
+          if (dist === 0) break;
+        }
+      }
+
+      if (bestParaId && bestParaRect && bestParaDist <= 160 && bestParaPageNum !== null) {
+        return {
+          pageNumber: bestParaPageNum,
+          paragraphId: bestParaId,
+          fracX: lockedCenterX
+            ? 0.5
+            : (clientX - bestParaRect.left) / Math.max(1, bestParaRect.width),
+          fracY: (clientY - bestParaRect.top) / Math.max(1, bestParaRect.height),
+          clientX,
+          clientY,
+        };
+      }
+
+      let bestPageNum: number | null = null;
+      let bestRect: DOMRect | null = null;
+      let bestDist = Infinity;
+
+      for (const [pageKey, el] of Object.entries(pageRefs.current)) {
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        const dist =
+          clientY >= rect.top && clientY <= rect.bottom
+            ? 0
+            : Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPageNum = Number(pageKey);
+          bestRect = rect;
+          if (dist === 0) break;
+        }
+      }
+
+      if (bestPageNum !== null && bestRect) {
+        return {
+          pageNumber: bestPageNum,
+          fracX: lockedCenterX
+            ? 0.5
+            : (clientX - bestRect.left) / Math.max(1, bestRect.width),
+          fracY: (clientY - bestRect.top) / Math.max(1, bestRect.height),
+          clientX,
+          clientY,
+        };
+      }
+
+      return null;
+    },
+    []
+  );
+
+  const handleSwitchToOriginalPdf = useCallback(
+    (pageNumber: number) => {
+      if (!onPdfViewModeChange) return;
+      const container = scrollContainerRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        const midX = rect.left + rect.width / 2;
+        const midY = rect.top + Math.min(rect.height * 0.35, 220);
+        pendingZoomAnchorRef.current =
+          captureReadingAnchorAtPoint(midX, midY, true) ?? {
+            pageNumber,
+            fracX: 0.5,
+            fracY: 0,
+            clientX: midX,
+            clientY: midY,
+          };
+      }
+      onPdfViewModeChange('original');
+    },
+    [captureReadingAnchorAtPoint, onPdfViewModeChange]
+  );
+
+  const handleSwitchToReflow = useCallback(
+    (pageNumber: number) => {
+      if (!onPdfViewModeChange) return;
+      const container = scrollContainerRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        const midX = rect.left + rect.width / 2;
+        const midY = rect.top + Math.min(rect.height * 0.35, 220);
+        pendingZoomAnchorRef.current =
+          captureReadingAnchorAtPoint(midX, midY, true) ?? {
+            pageNumber,
+            fracX: 0.5,
+            fracY: 0,
+            clientX: midX,
+            clientY: midY,
+          };
+      }
+      onPdfViewModeChange('reflow');
+    },
+    [captureReadingAnchorAtPoint, onPdfViewModeChange]
+  );
+
+  const prevPdfViewModeRef = useRef<PdfViewMode>(pdfViewMode);
+
   // Synchronously swap GPU preview transform -> true React zoom layout in ONE paint frame
-  // while keeping the exact word/point under the mouse cursor pixel-pinned (zero visual jump).
+  // while keeping the exact paragraph/word under the mouse cursor or fingers pixel-pinned.
   useLayoutEffect(() => {
     committedZoomRef.current = zoom;
+    const viewModeChanged = prevPdfViewModeRef.current !== pdfViewMode;
+    prevPdfViewModeRef.current = pdfViewMode;
+
     const contentEl = zoomContentRef.current;
     const container = scrollContainerRef.current;
     const anchor = pendingZoomAnchorRef.current;
@@ -2644,7 +2913,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     }
 
     if (anchor && container) {
-      const anchorEl = pageRefs.current[anchor.pageNumber];
+      const anchorEl =
+        (anchor.paragraphId ? paragraphRefs.current[anchor.paragraphId] : null) ??
+        pageRefs.current[anchor.pageNumber];
       if (anchorEl) {
         const newRect = anchorEl.getBoundingClientRect();
         const newPointY = newRect.top + anchor.fracY * newRect.height;
@@ -2658,8 +2929,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           container.scrollLeft += deltaX;
         }
       }
+    } else if (viewModeChanged && container) {
+      const saved = readingAnchorRef.current;
+      const targetEl = pageRefs.current[saved.pageNumber];
+      if (targetEl) {
+        const targetTop =
+          targetEl.offsetTop + saved.fraction * targetEl.offsetHeight;
+        container.scrollTop = Math.max(0, targetTop - 16);
+      }
     }
-  }, [zoom]);
+  }, [zoom, pdfViewMode]);
 
   // Silky 60fps GPU-composited Ctrl + Scroll Wheel (and trackpad pinch) zoom:
   // Avoids React re-renders, DOM layout reflows, and PDF.js redraws while scrolling,
@@ -2708,40 +2987,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
       const origin = zoomOriginRef.current;
       if (origin) {
-        let bestPageNum: number | null = null;
-        let bestRect: DOMRect | null = null;
-        let bestDist = Infinity;
-
-        for (const [pageKey, el] of Object.entries(pageRefs.current)) {
-          if (!el) continue;
-          const rect = el.getBoundingClientRect();
-          if (rect.height <= 0) continue;
-          const dist =
-            origin.clientY >= rect.top && origin.clientY <= rect.bottom
-              ? 0
-              : Math.min(
-                  Math.abs(origin.clientY - rect.top),
-                  Math.abs(origin.clientY - rect.bottom)
-                );
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestPageNum = Number(pageKey);
-            bestRect = rect;
-            if (dist === 0) break;
-          }
-        }
-
-        if (bestPageNum !== null && bestRect) {
-          pendingZoomAnchorRef.current = {
-            pageNumber: bestPageNum,
-            fracX: origin.lockedCenterX
-              ? 0.5
-              : (origin.clientX - bestRect.left) / Math.max(1, bestRect.width),
-            fracY: (origin.clientY - bestRect.top) / Math.max(1, bestRect.height),
-            clientX: origin.clientX,
-            clientY: origin.clientY,
-          };
-        }
+        pendingZoomAnchorRef.current = captureReadingAnchorAtPoint(
+          origin.clientX,
+          origin.clientY,
+          origin.lockedCenterX
+        );
       }
 
       isWheelZoomingRef.current = false;
@@ -3030,7 +3280,13 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       pendingZoomAnchorRef.current = null;
       clearZoomTransformStyles();
     };
-  }, [onZoomChange, disableGlobalShortcuts, cancelFollowCamera, currentDocument.id]);
+  }, [
+    onZoomChange,
+    disableGlobalShortcuts,
+    cancelFollowCamera,
+    captureReadingAnchorAtPoint,
+    currentDocument.id,
+  ]);
 
   useEffect(() => {
     const updateScrollProgress = () => {
@@ -4864,7 +5120,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   const scaledPageColumnWidth = Math.round(
     fitColumnBaseWidth * (clampZoom(zoom) / 100)
   );
-  const hasAnyExactPage = currentDocument.pages.some((p) => p.hasExactLayout);
+  const hasAnyExactPage = hasAnyRenderedExactPage;
   const allowHorizontalZoomPan =
     hasAnyExactPage &&
     zoom > 100 &&
@@ -4874,10 +5130,20 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     effectiveAvailableWidth,
     hasAnyExactPage,
   };
+  const activeColumnWidthForSidebar = hasAnyExactPage
+    ? scaledPageColumnWidth
+    : computeAdaptiveReflowStyle({
+        device: env.device,
+        isLandscape: env.isLandscape,
+        availableWidthPx: effectiveAvailableWidth,
+        baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
+        baseFontPx: env.layout.reflowFontBasePx,
+        zoom,
+      }).maxWidthPx;
   const sidebarPanelWidthPx = env.width >= 1536 ? 410 : 370;
   const wordSidebarRightPx = Math.max(
     16,
-    Math.round((env.width - scaledPageColumnWidth) / 2 - sidebarPanelWidthPx - 24)
+    Math.round((env.width - activeColumnWidthForSidebar) / 2 - sidebarPanelWidthPx - 24)
   );
   const isTabletPortrait = env.isTablet && env.isPortrait;
 
@@ -5041,14 +5307,21 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           }
         }}
         style={{
-          paddingTop: `calc(var(--sat) + ${env.layout.readerTopPaddingPx}px)`,
+          paddingTop:
+            env.isPhone && isFocusDimmed
+              ? 'calc(var(--sat) + 12px)'
+              : `calc(var(--sat) + ${env.layout.readerTopPaddingPx}px)`,
           paddingBottom: `calc(var(--sab) + ${env.layout.readerBottomPaddingPx}px)`,
-          paddingLeft: `calc(var(--sal) + ${env.layout.readerHorizontalPaddingPx}px)`,
-          paddingRight: `calc(var(--sar) + ${env.layout.readerHorizontalPaddingPx}px)`,
+          paddingLeft: isPhoneEdgeToEdgeReflow
+            ? 'calc(var(--sal) + 0px)'
+            : `calc(var(--sal) + ${env.layout.readerHorizontalPaddingPx}px)`,
+          paddingRight: isPhoneEdgeToEdgeReflow
+            ? 'calc(var(--sar) + 0px)'
+            : `calc(var(--sar) + ${env.layout.readerHorizontalPaddingPx}px)`,
         }}
         className={`flex-1 min-h-0 overflow-y-auto ${
           allowHorizontalZoomPan ? 'overflow-x-auto' : 'overflow-x-hidden'
-        } overscroll-contain`}
+        } overscroll-contain transition-[padding-top] duration-200`}
       >
         <div
           ref={zoomContentRef}
@@ -5056,18 +5329,24 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             allowHorizontalZoomPan ? 'min-w-max' : 'w-full max-w-[1600px]'
           } mx-auto flex flex-col ${
             allowHorizontalZoomPan ? 'items-start' : 'items-center'
-          } gap-4 pb-12 sm:pb-16`}
+          } gap-4 ${isPhoneEdgeToEdgeReflow ? 'pb-6' : 'pb-12 sm:pb-16'}`}
         >
           <div
             ref={pageColumnRef}
             style={
               allowHorizontalZoomPan
                 ? { width: `${scaledPageColumnWidth}px` }
-                : { maxWidth: `${scaledPageColumnWidth}px` }
+                : { maxWidth: '100%' }
             }
             className={`${
               allowHorizontalZoomPan ? 'shrink-0 mx-0' : 'w-full min-w-0 mx-auto'
-            } ${env.isPhone ? 'space-y-5' : 'space-y-8'}`}
+            } ${
+              isPhoneEdgeToEdgeReflow
+                ? 'space-y-1'
+                : env.isPhone
+                  ? 'space-y-4'
+                  : 'space-y-8'
+            }`}
           >
             {currentDocument.pages.map((page) => {
               const pageHighlights =
@@ -5091,6 +5370,15 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   availableReaderWidthPx={effectiveAvailableWidth}
                   reflowFontBasePx={env.layout.reflowFontBasePx}
                   isPhoneViewport={env.isPhone}
+                  deviceType={env.device}
+                  isLandscapeViewport={env.isLandscape}
+                  pdfViewMode={pdfViewMode}
+                  onSwitchToOriginalPdf={
+                    onPdfViewModeChange ? handleSwitchToOriginalPdf : undefined
+                  }
+                  onSwitchToReflow={
+                    onPdfViewModeChange ? handleSwitchToReflow : undefined
+                  }
                   readerTheme={readerTheme}
                   paperThemeClasses={paperThemeClasses}
                   pdfProxy={activePdfProxy}
@@ -5140,8 +5428,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             <div
               className={
                 isCompactLandscape
-                  ? 'h-16 pointer-events-none'
-                  : 'h-28 sm:h-36 pointer-events-none'
+                  ? 'h-10 pointer-events-none'
+                  : env.isPhone
+                    ? 'h-12 pointer-events-none'
+                    : 'h-28 sm:h-36 pointer-events-none'
               }
               aria-hidden="true"
             />
@@ -5559,12 +5849,18 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           role="dialog"
           aria-modal="true"
           aria-label="Audio speed and voice settings"
-          style={{
-            paddingBottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isCompactLandscape ? 14 : 20)}px)`,
-            paddingLeft: 'calc(var(--sal) + 0.75rem)',
-            paddingRight: 'calc(var(--sar) + 0.75rem)',
-            paddingTop: 'calc(var(--sat) + 0.75rem)',
-          }}
+          style={
+            env.isPhone && !isCompactLandscape
+              ? {
+                  padding: 0,
+                }
+              : {
+                  paddingBottom: `calc(var(--sab) + ${env.layout.footerHeightPx + (isCompactLandscape ? 14 : 20)}px)`,
+                  paddingLeft: 'calc(var(--sal) + 0.75rem)',
+                  paddingRight: 'calc(var(--sar) + 0.75rem)',
+                  paddingTop: 'calc(var(--sat) + 0.75rem)',
+                }
+          }
           className="fixed inset-0 z-50 flex items-end justify-center pointer-events-auto"
         >
           <div
@@ -5572,13 +5868,23 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             onClick={() => setIsAudioSettingsOpen(false)}
           />
           <div
-            style={{
-              maxHeight:
-                'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 5rem)',
-            }}
+            style={
+              env.isPhone && !isCompactLandscape
+                ? {
+                    maxHeight:
+                      'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 3.5rem)',
+                    paddingBottom: 'calc(var(--sab) + 1rem)',
+                  }
+                : {
+                    maxHeight:
+                      'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 5rem)',
+                  }
+            }
             className={`relative z-10 w-full overflow-y-auto overscroll-contain ${
-              isCompactLandscape ? 'max-w-[520px]' : 'max-w-[380px]'
-            } liquid-glass-bar rounded-2xl p-3.5 text-xs text-black dark:text-white space-y-3 lector-sheet-enter`}
+              env.isPhone && !isCompactLandscape
+                ? 'max-w-none rounded-t-[24px] rounded-b-none px-4 pt-3.5'
+                : `${isCompactLandscape ? 'max-w-[520px]' : 'max-w-[380px]'} rounded-2xl p-3.5`
+            } liquid-glass-bar text-xs text-black dark:text-white space-y-3 lector-sheet-enter`}
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-900/10 dark:border-white/12">
               <div className="flex items-center gap-2 min-w-0">
@@ -5872,7 +6178,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
               aria-label="Audio playback controls"
               className={`${
                 hideDockForKeyboard ? 'pointer-events-none' : 'pointer-events-auto'
-              } liquid-glass-bar relative rounded-2xl text-xs sm:text-sm overflow-hidden text-black dark:text-white max-w-full transition-all ${
+              } ${
+                isPhoneAudioBar && !isCompactLandscape && !isFocusDimmed
+                  ? 'w-full max-w-[440px]'
+                  : 'max-w-full'
+              } liquid-glass-bar relative rounded-2xl text-xs sm:text-sm overflow-hidden text-black dark:text-white transition-all ${
                 isFocusDimmed
                   ? 'duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-lg'
                   : 'duration-150 ease-out'
@@ -5881,12 +6191,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
               {isPhoneAudioBar ? (
                 /* Dedicated Phone Dock: 40-44px touch targets that fit cleanly on 320px+ screens */
                 <div
-                  className={`flex items-center justify-center gap-1 transition-[padding] ${
+                  className={`flex items-center ${
+                    !isCompactLandscape && !isFocusDimmed
+                      ? 'justify-between gap-1 px-2.5'
+                      : 'justify-center gap-1 px-2'
+                  } transition-[padding] ${
                     isFocusDimmed
-                      ? 'px-2 py-1 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+                      ? 'py-1 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
                       : isCompactLandscape
-                        ? 'px-2 pt-1 pb-2 min-h-[42px] duration-150 ease-out'
-                        : 'px-2 pt-1.5 pb-3 min-h-[48px] duration-150 ease-out'
+                        ? 'pt-1 pb-2 min-h-[42px] duration-150 ease-out'
+                        : 'pt-1.5 pb-3 min-h-[48px] duration-150 ease-out'
                   }`}
                 >
                   {/* Previous paragraph */}

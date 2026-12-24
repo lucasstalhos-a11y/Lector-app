@@ -252,16 +252,16 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
     env.layout.footerHeightPx + (isCompactLandscape ? 12 : 16);
 
   const positionClass = isPhoneBottomSheet
-    ? 'fixed inset-x-2 z-[48] rounded-t-3xl rounded-b-2xl shadow-2xl lector-sheet-enter'
+    ? 'fixed inset-x-0 bottom-0 z-[48] rounded-t-[24px] rounded-b-none shadow-2xl lector-sheet-enter'
     : isCompactLandscape
       ? 'fixed z-[48] w-[min(360px,78vw)] rounded-2xl shadow-2xl lector-sidebar-enter'
       : 'fixed z-[48] w-[350px] max-w-[calc(100vw-1.5rem)] rounded-2xl shadow-2xl lector-sidebar-enter';
 
   const positionStyle: React.CSSProperties = isPhoneBottomSheet
     ? {
-        bottom: 'calc(var(--sab) + 0.5rem)',
+        paddingBottom: 'calc(var(--sab) + 0.5rem)',
         maxHeight:
-          'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 3.75rem)',
+          'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 3rem)',
         transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
         transition: sheetSwipeRef.current ? 'none' : 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
       }
