@@ -546,6 +546,7 @@ export default function App() {
   const env = useEnvironment();
   const isCompactLandscape = env.layout.isCompactLandscape;
   const isPhoneBar = env.isPhone || isCompactLandscape || env.width < 680;
+  const isCompactTopBar = (env.isTablet && !env.isLandscape) || env.width < 960;
 
   useEffect(() => {
     if (!isPhoneBar && isToolsMenuOpen) {
@@ -1969,19 +1970,19 @@ export default function App() {
         ) : (
             <div
               className={`liquid-glass-bar flex items-center ${
-                env.isTablet && !env.isLandscape
-                  ? 'gap-1 px-2 py-2 min-h-[54px]'
-                  : 'gap-1 lg:gap-1.5 xl:gap-2 2xl:gap-2.5 px-2.5 lg:px-3 xl:px-3.5 2xl:px-4 py-2 xl:py-2.5 min-h-[54px] xl:min-h-[58px] 2xl:min-h-[62px]'
+                isCompactTopBar
+                  ? 'gap-0.5 px-1.5 py-1.5 min-h-[48px]'
+                  : 'gap-1 xl:gap-1.5 2xl:gap-2 px-2 lg:px-2.5 xl:px-3.5 2xl:px-4 py-1.5 xl:py-2 min-h-[50px] xl:min-h-[56px] 2xl:min-h-[60px]'
               } rounded-2xl text-xs sm:text-sm overflow-x-auto no-scrollbar text-black dark:text-white max-w-full ${
                 isReaderMenusDimmed ? 'pointer-events-none' : 'pointer-events-auto'
               }`}
             >
               {/* App Brand */}
-              <span className="hidden lg:inline font-display text-sm 2xl:text-base font-bold tracking-tight text-black dark:text-white whitespace-nowrap shrink-0 px-1 select-none">
+              <span className="hidden xl:inline font-display text-sm 2xl:text-base font-bold tracking-tight text-black dark:text-white whitespace-nowrap shrink-0 px-1 select-none">
                 Lector
               </span>
 
-              <div className="hidden lg:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+              <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
             {/* Document & Folder selector button */}
             <button
@@ -1994,24 +1995,28 @@ export default function App() {
                 setActiveSearchTarget(null);
                 setIsDocMenuOpen((prev) => !prev);
               }}
-              className={`flex items-center gap-1.5 pl-2.5 pr-1.5 ${
-                env.isTablet ? 'min-h-[40px] py-2' : 'py-1.5'
+              className={`flex items-center gap-1 pl-2 pr-1 ${
+                isCompactTopBar
+                  ? 'min-h-[36px] py-1.5'
+                  : env.isTablet
+                    ? 'min-h-[38px] py-1.5'
+                    : 'py-1.5'
               } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 transition-colors text-left cursor-pointer shrink-0`}
               title={`Manage PDFs & folders (${currentDocument.title})`}
             >
               <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
               <span
                 className={`text-xs xl:text-[13px] font-medium text-neutral-900 dark:text-white truncate ${
-                  env.isTablet && !env.isLandscape
-                    ? 'max-w-[78px]'
-                    : 'max-w-[96px] md:max-w-[110px] lg:max-w-[125px] xl:max-w-[145px] 2xl:max-w-[205px]'
+                  isCompactTopBar
+                    ? 'max-w-[68px]'
+                    : 'max-w-[90px] lg:max-w-[110px] xl:max-w-[140px] 2xl:max-w-[200px]'
                 }`}
               >
                 {currentDocument.title}
               </span>
               <span
                 title={`${currentDocument.pageCount} pages in this PDF`}
-                className="hidden lg:inline-flex items-center text-[11px] font-mono-num font-semibold text-sky-800 dark:text-sky-300 px-1.5 py-0.5 rounded-md bg-white/75 dark:bg-white/10 border border-sky-300/60 dark:border-sky-400/25 shrink-0 whitespace-nowrap"
+                className="hidden xl:inline-flex items-center text-[11px] font-mono-num font-semibold text-sky-800 dark:text-sky-300 px-1.5 py-0.5 rounded-md bg-white/75 dark:bg-white/10 border border-sky-300/60 dark:border-sky-400/25 shrink-0 whitespace-nowrap"
               >
                 <span>{currentDocument.pageCount}</span>
                 <span className="hidden 2xl:inline">&nbsp;pages</span>
@@ -2027,8 +2032,12 @@ export default function App() {
             {/* Direct Page Jumper (Page X of Y) */}
             <div
               title="Jump directly to page"
-              className={`flex items-center gap-1 px-2 ${
-                env.isTablet ? 'min-h-[40px] py-1.5' : 'py-1.5'
+              className={`flex items-center gap-0.5 px-1.5 ${
+                isCompactTopBar
+                  ? 'min-h-[36px] py-1'
+                  : env.isTablet
+                    ? 'min-h-[38px] py-1.5'
+                    : 'py-1.5'
               } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0 font-mono-num focus-within:ring-2 focus-within:ring-sky-500/60`}
             >
               <select
@@ -2060,7 +2069,9 @@ export default function App() {
                     value={p.pageNumber}
                     className="bg-white dark:bg-black text-black dark:text-white"
                   >
-                    Page {p.pageNumber}/{currentDocument.pageCount}
+                    {isCompactTopBar
+                      ? `${p.pageNumber}/${currentDocument.pageCount}`
+                      : `Page ${p.pageNumber}/${currentDocument.pageCount}`}
                   </option>
                 ))}
               </select>
@@ -2082,7 +2093,11 @@ export default function App() {
                   : `Bookmark page ${currentPage.pageNumber}`
               }
               className={`inline-flex items-center justify-center ${
-                env.isTablet ? 'min-w-[40px] min-h-[40px] p-2' : 'p-1.5 xl:p-2'
+                isCompactTopBar
+                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                  : env.isTablet
+                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                    : 'p-1.5 xl:p-2'
               } rounded-xl transition-colors cursor-pointer shrink-0 ${
                 isCurrentPageBookmarked
                   ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-800 dark:text-amber-300 border border-amber-500/50'
@@ -2109,10 +2124,12 @@ export default function App() {
                 setIsStudyDrawerOpen((prev) => !prev);
               }}
               title="Study Drawer — Notes, Outline & Bookmarks"
-              className={`relative inline-flex items-center justify-center gap-1.5 ${
-                env.isTablet
-                  ? 'min-w-[40px] min-h-[40px] px-2.5 py-2'
-                  : 'px-2 xl:px-2.5 py-1.5'
+              className={`relative inline-flex items-center justify-center gap-1 ${
+                isCompactTopBar
+                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                  : env.isTablet
+                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                    : 'px-2 xl:px-2.5 py-1.5'
               } rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isStudyDrawerOpen
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 font-semibold border border-sky-500/40'
@@ -2120,13 +2137,13 @@ export default function App() {
               }`}
             >
               <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-              {!(env.isTablet && !env.isLandscape) && (
+              {!isCompactTopBar && (
                 <span className="hidden xl:inline text-xs 2xl:text-[13px]">
                   Study
                 </span>
               )}
               {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
-                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-sky-600/90 text-white text-[10px] font-mono-num font-bold leading-none">
+                <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-sky-600/90 text-white text-[10px] font-mono-num font-bold leading-none">
                   {currentDocHighlightsCount + currentDocBookmarksCount > 99
                     ? '99+'
                     : currentDocHighlightsCount + currentDocBookmarksCount}
@@ -2135,7 +2152,7 @@ export default function App() {
             </button>
 
             {/* Subtle session reading timer for current document (isolated leaf component) */}
-            {!(env.isTablet && !env.isLandscape) && (
+            {!(isCompactTopBar || env.width < 1280) && (
               <SessionReadingTimer
                 docId={currentDocument.id}
                 docTitle={currentDocument.title}
@@ -2149,13 +2166,17 @@ export default function App() {
               aria-label="Upload PDF or text document"
               title="Upload PDF or text document (or drag & drop anywhere)"
               className={`inline-flex items-center justify-center ${
-                env.isTablet ? 'min-w-[40px] min-h-[40px] p-2' : 'p-1.5 xl:p-2'
+                isCompactTopBar
+                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                  : env.isTablet
+                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                    : 'p-1.5 xl:p-2'
               } rounded-xl text-neutral-800 dark:text-neutral-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 transition-colors cursor-pointer shrink-0`}
             >
               <Upload className="w-4 h-4" />
             </button>
 
-            <div className="hidden lg:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+            <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
             {/* Search Trigger */}
             <button
@@ -2170,10 +2191,12 @@ export default function App() {
                   return !prev;
                 });
               }}
-              className={`inline-flex items-center justify-center gap-1.5 ${
-                env.isTablet
-                  ? 'min-w-[40px] min-h-[40px] px-2.5 py-2'
-                  : 'px-2 xl:px-2.5 py-1.5'
+              className={`inline-flex items-center justify-center gap-1 ${
+                isCompactTopBar
+                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                  : env.isTablet
+                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                    : 'px-2 xl:px-2.5 py-1.5'
               } rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isSearchBarOpen
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 font-semibold'
@@ -2182,12 +2205,12 @@ export default function App() {
               title="Open floating search bar (⌘K)"
             >
               <Search className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-              {!(env.isTablet && !env.isLandscape) && (
+              {!isCompactTopBar && (
                 <span className="hidden xl:inline text-xs 2xl:text-[13px]">
                   Search
                 </span>
               )}
-              {env.inputMode !== 'touch' && !(env.isTablet && !env.isLandscape) && (
+              {env.inputMode !== 'touch' && !isCompactTopBar && (
                 <kbd className="hidden 2xl:inline-block px-1.5 py-0.5 text-[10px] font-mono bg-white/75 dark:bg-white/10 text-neutral-600 dark:text-neutral-300 rounded border border-slate-900/10 dark:border-white/15">
                   ⌘K
                 </kbd>
@@ -2205,10 +2228,12 @@ export default function App() {
                   ? 'Yellow underline active: drag text to underline or remove, or click an underline to comment'
                   : 'Enable quick yellow underline on drag (you can still underline from any text selection)'
               }
-              className={`inline-flex items-center justify-center gap-1.5 ${
-                env.isTablet
-                  ? 'min-w-[40px] min-h-[40px] px-2.5 py-2'
-                  : 'px-2 xl:px-2.5 py-1.5'
+              className={`inline-flex items-center justify-center gap-1 ${
+                isCompactTopBar
+                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                  : env.isTablet
+                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                    : 'px-2 xl:px-2.5 py-1.5'
               } text-xs 2xl:text-[13px] font-semibold rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 underlineMode
                   ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-950 dark:text-yellow-200 border border-amber-500/60 dark:border-yellow-400/60 shadow-xs'
@@ -2222,20 +2247,20 @@ export default function App() {
                     : 'text-neutral-600 dark:text-neutral-300'
                 }`}
               />
-              {!(env.isTablet && !env.isLandscape) && (
+              {!isCompactTopBar && (
                 <span className="hidden xl:inline text-xs 2xl:text-[13px]">
                   Underline
                 </span>
               )}
             </button>
 
-            <div className="hidden lg:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+            <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
             {/* Reader Theme */}
             <div
               role="group"
               aria-label="Reader color theme"
-              className="flex items-center p-1 bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl shrink-0"
+              className="flex items-center p-0.5 bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl shrink-0"
             >
               <button
                 type="button"
@@ -2244,7 +2269,11 @@ export default function App() {
                 onClick={() => setReaderTheme('light')}
                 title="Light mode (white background, black text)"
                 className={`${
-                  env.isTablet ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center' : ''
+                  isCompactTopBar
+                    ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center'
+                    : env.isTablet
+                      ? 'min-w-[34px] min-h-[34px] inline-flex items-center justify-center'
+                      : ''
                 } p-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
                   readerTheme === 'light'
                     ? 'bg-white text-black shadow-xs ring-1 ring-slate-900/10 font-semibold'
@@ -2260,8 +2289,12 @@ export default function App() {
                 onClick={() => setReaderTheme('sepia')}
                 title="Sepia mode"
                 className={`${
-                  env.isTablet ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center' : ''
-                } px-2 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+                  isCompactTopBar
+                    ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center px-1.5'
+                    : env.isTablet
+                      ? 'min-w-[34px] min-h-[34px] inline-flex items-center justify-center px-1.5'
+                      : 'px-2'
+                } py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
                   readerTheme === 'sepia'
                     ? 'bg-[#F4EEDC] text-[#3A2C1E] shadow-xs ring-1 ring-[#8C6D46]/30'
                     : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white'
@@ -2276,7 +2309,11 @@ export default function App() {
                 onClick={() => setReaderTheme('dark')}
                 title="Dark mode (black background, white text)"
                 className={`${
-                  env.isTablet ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center' : ''
+                  isCompactTopBar
+                    ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center'
+                    : env.isTablet
+                      ? 'min-w-[34px] min-h-[34px] inline-flex items-center justify-center'
+                      : ''
                 } p-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
                   readerTheme === 'dark'
                     ? 'bg-neutral-950/90 text-white shadow-xs ring-1 ring-white/25 font-semibold'
@@ -2287,12 +2324,12 @@ export default function App() {
               </button>
             </div>
 
-            <div className="hidden lg:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+            <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
             {/* Smooth Magnetic Zoom Controls (50%–250%, -/+ presets, Ctrl+Scroll, Ctrl +/-/0) */}
             <div
               title={`Page zoom (${zoom}%) — hold Ctrl + Scroll, use Ctrl +/-/0, or drag slider (click % to reset)`}
-              className="flex items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
+              className="flex items-center gap-0.5 xl:gap-1 px-1 xl:px-1.5 py-0.5 xl:py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
             >
               <ZoomIn className="hidden 2xl:block w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-0.5" />
               <button
@@ -2302,66 +2339,62 @@ export default function App() {
                 disabled={zoom <= MIN_ZOOM}
                 onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
                 className={`${
-                  env.isTablet ? 'w-8 h-8' : 'w-5 h-5'
+                  env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
                 } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
               >
                 <Minus className={env.isTablet ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
               </button>
-              <div
-                className={`relative flex items-center ${
-                  env.isTablet && !env.isLandscape
-                    ? 'w-12'
-                    : 'w-12 lg:w-14 xl:w-20 2xl:w-24'
-                }`}
-              >
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
-                >
-                  {ZOOM_SNAP_TARGETS.map((target) => {
-                    const pct =
-                      ((target - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
-                    const isActive = zoom === target;
-                    return (
-                      <span
-                        key={target}
-                        style={{ left: `${pct}%` }}
-                        className={`absolute top-0 -translate-x-1/2 w-[2px] h-[2px] rounded-full transition-colors ${
-                          isActive
-                            ? 'bg-sky-600 dark:bg-sky-400'
-                            : 'bg-slate-900/25 dark:bg-white/30'
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
-                <input
-                  type="range"
-                  aria-label="Zoom level"
-                  min={MIN_ZOOM}
-                  max={MAX_ZOOM}
-                  step={1}
-                  value={zoom}
-                  onChange={(e) =>
-                    setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                      e.preventDefault();
-                      setZoom((prev) => stepZoomLevel(prev, 1));
-                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      setZoom((prev) => stepZoomLevel(prev, -1));
+              {!isCompactTopBar && (
+                <div className="relative flex items-center w-12 lg:w-14 xl:w-20 2xl:w-24">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
+                  >
+                    {ZOOM_SNAP_TARGETS.map((target) => {
+                      const pct =
+                        ((target - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
+                      const isActive = zoom === target;
+                      return (
+                        <span
+                          key={target}
+                          style={{ left: `${pct}%` }}
+                          className={`absolute top-0 -translate-x-1/2 w-[2px] h-[2px] rounded-full transition-colors ${
+                            isActive
+                              ? 'bg-sky-600 dark:bg-sky-400'
+                              : 'bg-slate-900/25 dark:bg-white/30'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Zoom level"
+                    min={MIN_ZOOM}
+                    max={MAX_ZOOM}
+                    step={1}
+                    value={zoom}
+                    onChange={(e) =>
+                      setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
                     }
-                  }}
-                  style={
-                    {
-                      '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
-                    } as React.CSSProperties
-                  }
-                  className="lector-slider relative z-10 w-full"
-                />
-              </div>
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setZoom((prev) => stepZoomLevel(prev, 1));
+                      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setZoom((prev) => stepZoomLevel(prev, -1));
+                      }
+                    }}
+                    style={
+                      {
+                        '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
+                      } as React.CSSProperties
+                    }
+                    className="lector-slider relative z-10 w-full"
+                  />
+                </div>
+              )}
               <button
                 type="button"
                 aria-label="Zoom in"
@@ -2369,7 +2402,7 @@ export default function App() {
                 disabled={zoom >= MAX_ZOOM}
                 onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
                 className={`${
-                  env.isTablet ? 'w-8 h-8' : 'w-5 h-5'
+                  env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
                 } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
               >
                 <Plus className={env.isTablet ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
@@ -2379,7 +2412,7 @@ export default function App() {
                 aria-label="Reset zoom to 100%"
                 onClick={() => setZoom(100)}
                 className={`${
-                  env.isTablet ? 'min-h-[32px] px-1' : 'w-9'
+                  env.isTablet ? 'min-h-[28px] px-1' : 'w-9'
                 } text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors shrink-0`}
                 title="Click to reset zoom to 100% (Ctrl+0)"
               >
@@ -2387,7 +2420,7 @@ export default function App() {
               </button>
             </div>
 
-            <div className="hidden lg:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+            <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
             {/* Shortcuts Overview Dialog Trigger */}
             {!(env.isTablet && !env.isLandscape && env.inputMode === 'touch') && (
@@ -2403,10 +2436,12 @@ export default function App() {
                   setIsOverviewOpen((prev) => !prev);
                 }}
                 title="Keyboard shortcuts overview (?)"
-                className={`inline-flex items-center justify-center gap-1.5 ${
-                  env.isTablet
-                    ? 'min-w-[40px] min-h-[40px] px-2.5 py-2'
-                    : 'px-2 2xl:px-2.5 py-1.5'
+                className={`inline-flex items-center justify-center gap-1 ${
+                  isCompactTopBar
+                    ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                    : env.isTablet
+                      ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                      : 'px-2 2xl:px-2.5 py-1.5'
                 } rounded-xl border transition-colors cursor-pointer shrink-0 ${
                   isOverviewOpen
                     ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
@@ -2447,10 +2482,12 @@ export default function App() {
                 void syncBrowserFullscreen(true);
               }}
               title="Full immersive mode (Esc to exit)"
-              className={`inline-flex items-center justify-center gap-1.5 ${
-                env.isTablet
-                  ? 'min-w-[40px] min-h-[40px] px-2.5 py-2'
-                  : 'px-2 2xl:px-2.5 py-1.5'
+              className={`inline-flex items-center justify-center gap-1 ${
+                isCompactTopBar
+                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                  : env.isTablet
+                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                    : 'px-2 2xl:px-2.5 py-1.5'
               } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer shrink-0`}
             >
               <Maximize2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />

@@ -5,5 +5,5 @@ const { contextBridge } = require('electron');
 contextBridge.exposeInMainWorld('lectorDesktop', {
   isDesktop: true,
   platform: process.platform,
-  version: '1.13.0',
+  version: '1.14.0',
 });

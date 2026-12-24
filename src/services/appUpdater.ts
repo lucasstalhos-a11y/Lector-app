@@ -1,7 +1,7 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { isAndroidNative, isDesktopAppShell } from './androidNative.ts';
 
-export const CURRENT_APP_VERSION = '1.13.0';
+export const CURRENT_APP_VERSION = '1.14.0';
 export const GITHUB_LATEST_RELEASE_API =
   'https://api.github.com/repos/lucasstalhos-a11y/Lector-app/releases/latest';
 export const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours

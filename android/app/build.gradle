@@ -2,7 +2,7 @@ apply plugin: 'com.android.application'
 
 // Each GitHub build gets a higher version so Android installs it as an update.
 def lectorRunNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
-def lectorVersionName = System.getenv("LECTOR_VERSION_NAME") ?: "1.13"
+def lectorVersionName = System.getenv("LECTOR_VERSION_NAME") ?: "1.14"
 
 android {
     namespace = "com.studielasare.lectorai"
