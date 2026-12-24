@@ -1,15 +1,19 @@
 /**
  * Pure policy & geometry helpers for the hover-triggered temporary Vocabulary Encyclopedia.
  *
- * - Hovering over any lexical word for 1.7 seconds (1700ms) opens the side encyclopedia
+ * - Hovering over any lexical word for 2 seconds (2000ms) opens the side encyclopedia
  *   temporarily — works anytime (both during active TTS reading and while paused).
+ * - Pressing and holding a word with a finger for 2 seconds (2000ms) opens the
+ *   encyclopedia in pinned mode on touchscreens.
  * - Moving the pointer past the 6px micro-jitter deadzone dismisses the temporary hover
  *   panel immediately without disturbing explicitly clicked/pinned word panels.
  */
 
 export const HOVER_PREFETCH_DELAY_MS = 280;
-export const HOVER_ENCYCLOPEDIA_DELAY_MS = 1700;
+export const HOVER_ENCYCLOPEDIA_DELAY_MS = 2000;
 export const HOVER_POINTER_MOVE_DEADZONE_PX = 6;
+export const TOUCH_HOLD_ENCYCLOPEDIA_DELAY_MS = 2000;
+export const TOUCH_HOLD_MOVE_TOLERANCE_PX = 14;
 
 export type WordSidebarMode = 'pinned' | 'hover';
 
@@ -87,3 +91,42 @@ export function shouldKeepHoverForSameWord(
 ): boolean {
   return Boolean(activeWordKey && hoveredWordKey && activeWordKey === hoveredWordKey);
 }
+
+/**
+ * Resolves the nearest rendered reader word span (`[data-para-id][data-word-idx]`)
+ * from an event target (supporting both Element and Text nodes) with a fallback
+ * to `document.elementFromPoint(clientX, clientY)` when needed.
+ */
+export function resolveWordSpanFromTarget(
+  target: EventTarget | null,
+  clientX?: number,
+  clientY?: number
+): HTMLElement | null {
+  let targetEl: Element | null = null;
+  if (typeof Element !== 'undefined' && target instanceof Element) {
+    targetEl = target;
+  } else if (typeof Node !== 'undefined' && target instanceof Node) {
+    targetEl = target.parentElement;
+  }
+
+  const direct =
+    targetEl?.closest<HTMLElement>('[data-para-id][data-word-idx]') ?? null;
+  if (direct) return direct;
+
+  if (
+    typeof document !== 'undefined' &&
+    typeof clientX === 'number' &&
+    typeof clientY === 'number' &&
+    Number.isFinite(clientX) &&
+    Number.isFinite(clientY)
+  ) {
+    const pointEl = document.elementFromPoint(clientX, clientY);
+    if (pointEl) {
+      return (
+        pointEl.closest<HTMLElement>('[data-para-id][data-word-idx]') ?? null
+      );
+    }
+  }
+  return null;
+}
+

@@ -1,7 +1,7 @@
 {
   "name": "lector-desktop",
   "private": true,
-  "version": "1.15.0",
+  "version": "1.16.0",
   "description": "Lector — Academic PDF Reader with studio read-aloud, highlights, notes, bookmarks, and offline workspace",
   "author": "Lector <noreply@lector.app>",
   "homepage": "https://github.com/lucasstalhos-a11y/PDF-Lector-85f668de5c18fb42882cc2b3d9a94b001471a112",
