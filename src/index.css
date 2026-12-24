@@ -309,12 +309,10 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
 
 /* Prevent iOS Safari / WebKit viewport auto-zoom when focusing inputs/selects (<16px) */
 @media (pointer: coarse) {
-  html[data-device="phone"] input[type="text"],
-  html[data-device="phone"] input[type="search"],
+  html[data-device="phone"] input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
   html[data-device="phone"] textarea,
   html[data-device="phone"] select,
-  html[data-device="tablet"] input[type="text"],
-  html[data-device="tablet"] input[type="search"],
+  html[data-device="tablet"] input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
   html[data-device="tablet"] textarea,
   html[data-device="tablet"] select {
     font-size: 16px;

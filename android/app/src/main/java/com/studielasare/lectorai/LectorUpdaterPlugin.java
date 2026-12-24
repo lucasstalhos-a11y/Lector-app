@@ -20,6 +20,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(name = "LectorUpdater")
 public class LectorUpdaterPlugin extends Plugin {
@@ -27,6 +28,8 @@ public class LectorUpdaterPlugin extends Plugin {
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
     private static final ExecutorService DOWNLOAD_EXECUTOR = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean isDownloading = new AtomicBoolean(false);
+    private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
 
     @PluginMethod
     public void canRequestPackageInstalls(PluginCall call) {
@@ -54,6 +57,12 @@ public class LectorUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        cancelRequested.set(true);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void downloadAndInstallApk(PluginCall call) {
         final String rawUrl = call.getString("url", "");
         final String rawFileName = call.getString("fileName", "Lector-update.apk");
@@ -71,6 +80,12 @@ public class LectorUpdaterPlugin extends Plugin {
             return;
         }
 
+        if (!isDownloading.compareAndSet(false, true)) {
+            call.reject("An update download is already in progress.");
+            return;
+        }
+        cancelRequested.set(false);
+
         final String safeFileName = sanitizeApkFileName(rawFileName);
         final Context ctx = getContext().getApplicationContext();
 
@@ -83,6 +98,15 @@ public class LectorUpdaterPlugin extends Plugin {
                 if (tempFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     tempFile.delete();
+                }
+
+                if (cancelRequested.get()) {
+                    JSObject result = new JSObject();
+                    result.put("started", false);
+                    result.put("needsPermission", false);
+                    result.put("cancelled", true);
+                    call.resolve(result);
+                    return;
                 }
 
                 conn = openHttpsConnectionFollowingRedirects(rawUrl);
@@ -104,6 +128,9 @@ public class LectorUpdaterPlugin extends Plugin {
                     byte[] buffer = new byte[16 * 1024];
                     int read;
                     while ((read = in.read(buffer)) != -1) {
+                        if (cancelRequested.get()) {
+                            break;
+                        }
                         out.write(buffer, 0, read);
                         downloadedBytes += read;
                         int pct = totalBytes > 0
@@ -119,6 +146,19 @@ public class LectorUpdaterPlugin extends Plugin {
                         }
                     }
                     out.flush();
+                }
+
+                if (cancelRequested.get()) {
+                    if (tempFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempFile.delete();
+                    }
+                    JSObject result = new JSObject();
+                    result.put("started", false);
+                    result.put("needsPermission", false);
+                    result.put("cancelled", true);
+                    call.resolve(result);
+                    return;
                 }
 
                 if (downloadedBytes <= 0) {
@@ -150,6 +190,7 @@ public class LectorUpdaterPlugin extends Plugin {
                 if (conn != null) {
                     conn.disconnect();
                 }
+                isDownloading.set(false);
             }
         });
     }

@@ -39,7 +39,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       },
       {
         keys: ['↑', '↓'],
-        description: 'Navigate search matches (Enter to jump)',
+        description: 'Previous / next search match (or Enter / Shift+Enter)',
       },
       {
         keys: ['Ctrl + Scroll'],

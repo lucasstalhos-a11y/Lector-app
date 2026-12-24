@@ -22,6 +22,7 @@ export interface FloatingSearchBarProps {
   readerTheme?: ReaderTheme;
   onNavigateToResult: (result: SearchResult, rawQuery: string) => void;
   onClearSearch: () => void;
+  focusRequestSeq?: number;
 }
 
 function buildSnippet(source: string, matchIndex: number, matchLength: number): string {
@@ -54,6 +55,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
   readerTheme,
   onNavigateToResult,
   onClearSearch,
+  focusRequestSeq,
 }) => {
   const env = useEnvironment();
   const [query, setQuery] = useState('');
@@ -62,6 +64,8 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
   const [currentIndex, setCurrentIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
+  const hasNavigatedRef = useRef<boolean>(false);
 
   const onNavigateRef = useRef(onNavigateToResult);
   onNavigateRef.current = onNavigateToResult;
@@ -201,6 +205,19 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
     return () => clearTimeout(t);
   }, [isOpen]);
 
+  // Refocus and select input when parent explicitly requests focus (e.g. Ctrl/Cmd+F while open)
+  useEffect(() => {
+    if (!isOpen || !focusRequestSeq) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [isOpen, focusRequestSeq]);
+
+  // Scroll active All-PDFs option into view when safeIndex changes
+  useEffect(() => {
+    if (!isOpen || !effectiveSearchAll || results.length === 0) return;
+    activeOptionRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [isOpen, effectiveSearchAll, safeIndex, results.length]);
+
   // Synchronize currentIndex and navigation with exhaustive deps without
   // resetting to 0 when stepping or when background page OCR updates results.
   useEffect(() => {
@@ -208,6 +225,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
 
     if (!isOpen) {
       pendingCrossDocIdRef.current = null;
+      hasNavigatedRef.current = false;
       prevNavKeyRef.current = {
         isOpen: false,
         query: debouncedQuery,
@@ -247,8 +265,13 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
         setCurrentIndex(clamped);
         const target = results[clamped];
         if (target.documentId === currentDocument.id) {
+          hasNavigatedRef.current = true;
           onNavigateRef.current(target, debouncedQuery);
+        } else {
+          hasNavigatedRef.current = false;
         }
+      } else {
+        hasNavigatedRef.current = false;
       }
       return;
     }
@@ -256,12 +279,16 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
     if (queryChanged || docChanged || modeChanged) {
       setCurrentIndex(0);
       if (debouncedQuery.length < 1 || results.length === 0) {
+        hasNavigatedRef.current = false;
         onClearRef.current();
         return;
       }
       const first = results[0];
       if (!effectiveSearchAll || first.documentId === currentDocument.id) {
+        hasNavigatedRef.current = true;
         onNavigateRef.current(first, debouncedQuery);
+      } else {
+        hasNavigatedRef.current = false;
       }
       return;
     }
@@ -297,6 +324,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
     const clamped = Math.max(0, Math.min(index, results.length - 1));
     const item = results[clamped];
     setCurrentIndex(clamped);
+    hasNavigatedRef.current = true;
     if (effectiveSearchAll && item.documentId !== currentDocument.id) {
       pendingCrossDocIdRef.current = item.documentId;
     }
@@ -318,6 +346,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
     setDebouncedQuery('');
     setCurrentIndex(0);
     pendingCrossDocIdRef.current = null;
+    hasNavigatedRef.current = false;
     onClearRef.current();
     inputRef.current?.focus();
   };
@@ -328,7 +357,9 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
       onClose();
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (e.shiftKey) {
+      if (!hasNavigatedRef.current && results.length > 0) {
+        navigateToIndex(safeIndex);
+      } else if (e.shiftKey) {
         handlePrev();
       } else {
         handleNext();
@@ -680,6 +711,7 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
               return (
                 <button
                   key={item.id}
+                  ref={isActive ? activeOptionRef : null}
                   type="button"
                   role="option"
                   aria-selected={isActive}

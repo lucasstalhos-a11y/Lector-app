@@ -1,7 +1,7 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { isAndroidNative, isDesktopAppShell } from './androidNative.ts';
 
-export const CURRENT_APP_VERSION = '1.14.0';
+export const CURRENT_APP_VERSION = '1.15.0';
 export const GITHUB_LATEST_RELEASE_API =
   'https://api.github.com/repos/lucasstalhos-a11y/Lector-app/releases/latest';
 export const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
@@ -9,7 +9,7 @@ export const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const SKIPPED_VERSION_STORAGE_KEY = 'lector_skipped_update_version';
 const LAST_CHECK_STORAGE_KEY = 'lector_last_update_check_at';
 
-export type UpdaterPlatform = 'android' | 'windows' | 'linux' | 'web';
+export type UpdaterPlatform = 'android' | 'windows' | 'linux' | 'macos' | 'web';
 
 export interface ReleaseAsset {
   name: string;
@@ -46,7 +46,8 @@ export interface LectorUpdaterPlugin {
   downloadAndInstallApk(options: {
     url: string;
     fileName: string;
-  }): Promise<{ started: boolean; needsPermission: boolean }>;
+  }): Promise<{ started: boolean; needsPermission: boolean; cancelled?: boolean }>;
+  cancelDownload(): Promise<void>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (event: DownloadProgressEvent) => void
@@ -205,6 +206,15 @@ export function selectReleaseAssetsForPlatform(
     };
   }
 
+  if (platform === 'macos') {
+    const primary = valid.find((a) => /\.dmg$/i.test(a.name));
+    const alternate = valid.find((a) => /\.zip$/i.test(a.name));
+    return {
+      ...(primary ? { primary } : {}),
+      ...(alternate ? { alternate } : {}),
+    };
+  }
+
   return {};
 }
 
@@ -241,12 +251,16 @@ export function detectUpdaterPlatform(): UpdaterPlatform {
       if (desktopPlatform === 'linux') {
         return 'linux';
       }
+      if (desktopPlatform === 'darwin' || desktopPlatform.includes('mac')) {
+        return 'macos';
+      }
     } catch {
       // Ignore access errors
     }
     if (typeof navigator !== 'undefined') {
       const ua = navigator.userAgent || '';
       if (/Windows/i.test(ua)) return 'windows';
+      if (/Mac/i.test(ua)) return 'macos';
       if (/Linux/i.test(ua)) return 'linux';
     }
   }

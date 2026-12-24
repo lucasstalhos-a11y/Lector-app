@@ -1171,6 +1171,10 @@ export class NeuralTTSEngine {
     };
   }
 
+  public getCurrentWordText(): string {
+    return this.state.currentWordText;
+  }
+
   public subscribe(cb: SpeechStateCallback) {
     this.listener = cb;
     cb(this.getState());
@@ -3401,10 +3405,16 @@ export class NeuralTTSEngine {
       allTokens,
       this.state.skipCitations
     );
+    const spokenTokens = buildSpokenTokensForTts(
+      allTokens,
+      skipMask,
+      this.state.skipCitations,
+      text
+    );
     const spokenItems: Array<{ wordIdx: number; text: string }> = [];
     for (let i = Math.max(0, startWordIndex); i < allTokens.length; i++) {
       if (skipMask[i]) continue;
-      const sanitized = buildSpokenTokensForTts([allTokens[i]], [false])[0];
+      const sanitized = spokenTokens[i];
       if (sanitized) {
         spokenItems.push({ wordIdx: i, text: sanitized });
       }
@@ -4167,6 +4177,14 @@ export class NeuralTTSEngine {
         this.restartNativeSpeechFromCurrentPosition(undefined, 140);
         return;
       }
+      if (this.activeBrowserFallback) {
+        if (!this.state.isPaused) {
+          this.restartBrowserFallbackFromCurrentPosition();
+        } else {
+          this.emit();
+        }
+        return;
+      }
       this.clearRateDebounce();
       const updateId = ++this.rateUpdateCounter;
       const activeSession = this.sessionCounter;
@@ -4306,6 +4324,18 @@ export class NeuralTTSEngine {
       return;
     }
 
+    if (this.activeBrowserFallback && this.state.isPlaying) {
+      if (autoResume && this.state.isPaused) {
+        this.state.isPaused = false;
+      }
+      if (!this.state.isPaused) {
+        this.restartBrowserFallbackFromCurrentPosition(spokenIdx);
+        return;
+      }
+      this.emit();
+      return;
+    }
+
     if (this.audioElement) {
       if (Number.isFinite(targetWord.start) && targetWord.start >= 0) {
         try {
@@ -4369,9 +4399,43 @@ export class NeuralTTSEngine {
     }
   }
 
+  private restartBrowserFallbackFromCurrentPosition(overrideWordIndex?: number) {
+    if (
+      !this.state.isPlaying ||
+      !this.state.paragraphId ||
+      !this.activeParagraphText
+    ) {
+      return;
+    }
+    const startIdx = Math.max(
+      0,
+      overrideWordIndex !== undefined
+        ? overrideWordIndex
+        : this.activeMergedWordIndex >= 0
+          ? this.activeMergedWordIndex
+          : this.state.wordIndex
+    );
+    this.speakWithBrowserSpeechFallback(
+      this.state.paragraphId,
+      this.activeParagraphText,
+      this.state.rate,
+      this.state.lang,
+      this.sessionCounter,
+      startIdx
+    );
+  }
+
   private hotSwapActiveVoice(newVoice: SupportedNeuralVoice) {
     if (this.isUsingNativeSpeechEngine()) {
       this.restartNativeSpeechFromCurrentPosition(undefined, 0);
+      return;
+    }
+    if (this.activeBrowserFallback) {
+      if (!this.state.isPaused) {
+        this.restartBrowserFallbackFromCurrentPosition();
+      } else {
+        this.emit();
+      }
       return;
     }
     this.clearRateDebounce();
@@ -4461,6 +4525,7 @@ export class NeuralTTSEngine {
 
   public setSkipCitations(skip: boolean) {
     this.cancelClientPrewarmPull();
+    this.cancelPendingPrefetch();
     this.lastPrewarmSignature = '';
     if (this.prewarmAbortController) {
       this.prewarmAbortController.abort();
@@ -4475,6 +4540,14 @@ export class NeuralTTSEngine {
     ) {
       if (this.isUsingNativeSpeechEngine()) {
         this.restartNativeSpeechFromCurrentPosition(undefined, 0);
+        return;
+      }
+      if (this.activeBrowserFallback) {
+        if (!this.state.isPaused) {
+          this.restartBrowserFallbackFromCurrentPosition();
+        } else {
+          this.emit();
+        }
         return;
       }
       this.clearRateDebounce();

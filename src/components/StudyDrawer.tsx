@@ -45,6 +45,7 @@ export interface StudyDrawerProps {
   onDeleteBookmark: (id: string) => void;
   onExportNotesMarkdown: () => void;
   onCopyNotesMarkdown: () => void;
+  disableEscapeClose?: boolean;
 }
 
 const outlineCache = new Map<string, PdfOutlineItem[]>();
@@ -67,6 +68,7 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
   onDeleteBookmark,
   onExportNotesMarkdown,
   onCopyNotesMarkdown,
+  disableEscapeClose = false,
 }) => {
   const env = useEnvironment();
   const isSepia = readerTheme === 'sepia';
@@ -172,7 +174,9 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
           : null;
         const items = await extractPdfOutline(outlineProxy, currentDocument);
         if (cancelled) return;
-        outlineCache.set(outlineCacheKey, items);
+        if (items.length > 0) {
+          outlineCache.set(outlineCacheKey, items);
+        }
         setOutlineItems(items);
         setOutlineLoadedKey(outlineCacheKey);
       } catch (err) {
@@ -216,7 +220,7 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
 
   // Capture-phase Escape handler: cancel active inline edit first, otherwise close drawer
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || disableEscapeClose) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
@@ -235,7 +239,7 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isOpen, editingHighlightId, editingBookmarkId, onClose]);
+  }, [isOpen, disableEscapeClose, editingHighlightId, editingBookmarkId, onClose]);
 
   if (!isOpen) return null;
 

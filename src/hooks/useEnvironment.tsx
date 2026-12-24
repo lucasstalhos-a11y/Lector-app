@@ -103,8 +103,11 @@ export function readBrowserEnvironmentSignals(): EnvironmentSignals {
         activeEl.isContentEditable)
   );
 
+  const shortestSide = Math.min(width, height);
+  const isPhoneSizedTouch = hasTouchLikeInput && shortestSide < 600;
   const keyboardInsetPx = Math.max(nativeImePx, visualKbInsetPx);
-  const isKeyboardOpen = keyboardInsetPx > 0 || isEditableFocused;
+  const isKeyboardOpen =
+    keyboardInsetPx > 0 || (isPhoneSizedTouch && isEditableFocused);
 
   return {
     width,
@@ -196,6 +199,7 @@ export const EnvironmentProvider: React.FC<{ children: React.ReactNode }> = ({
     let rafId: number | null = null;
     let orientationSettlerA: ReturnType<typeof setTimeout> | null = null;
     let orientationSettlerB: ReturnType<typeof setTimeout> | null = null;
+    let focusSettler: ReturnType<typeof setTimeout> | null = null;
 
     const refresh = () => {
       const next = detectEnvironmentFromSignals(
@@ -233,7 +237,11 @@ export const EnvironmentProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const handleFocusChange = () => {
       scheduleRefresh();
-      setTimeout(refresh, 80);
+      if (focusSettler !== null) clearTimeout(focusSettler);
+      focusSettler = setTimeout(() => {
+        focusSettler = null;
+        refresh();
+      }, 80);
     };
 
     refresh();
@@ -274,6 +282,7 @@ export const EnvironmentProvider: React.FC<{ children: React.ReactNode }> = ({
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (orientationSettlerA !== null) clearTimeout(orientationSettlerA);
       if (orientationSettlerB !== null) clearTimeout(orientationSettlerB);
+      if (focusSettler !== null) clearTimeout(focusSettler);
       window.removeEventListener('resize', scheduleRefresh);
       window.removeEventListener('orientationchange', handleOrientationChange);
       window.visualViewport?.removeEventListener('resize', scheduleRefresh);

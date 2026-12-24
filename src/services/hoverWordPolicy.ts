@@ -25,7 +25,7 @@ export function isHoverableWordToken(rawWord: string): boolean {
     )
     .trim();
   if (cleaned.length < 2) return false;
-  return /[a-zA-Z\u00C0-\u024F]/.test(cleaned);
+  return /\p{L}/u.test(cleaned);
 }
 
 /**

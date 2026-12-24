@@ -111,6 +111,7 @@ export interface TapToggleCheckParams {
   nowMs: number;
   lastPinchEndMs: number;
   lastSelectionMs: number;
+  lastOverlayDismissMs?: number;
   hasActiveSelection: boolean;
   isInteractiveTarget: boolean;
   hasOpenReaderOverlay: boolean;
@@ -125,6 +126,12 @@ export function shouldToggleImmersiveOnTap(
   if (params.hasOpenReaderOverlay) return false;
   if (params.nowMs - params.lastPinchEndMs < 260) return false;
   if (params.nowMs - params.lastSelectionMs < 260) return false;
+  if (
+    typeof params.lastOverlayDismissMs === 'number' &&
+    params.nowMs - params.lastOverlayDismissMs < 260
+  ) {
+    return false;
+  }
   if (params.elapsedMs < 0 || params.elapsedMs > 380) return false;
   if (Math.hypot(params.deltaX, params.deltaY) > 10) return false;
   return true;

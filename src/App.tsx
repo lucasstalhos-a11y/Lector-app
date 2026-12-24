@@ -256,6 +256,7 @@ export default function App() {
     useState<StudyDrawerTab>('notes');
   const [isReaderOverlayOpen, setIsReaderOverlayOpen] =
     useState<boolean>(false);
+  const [searchFocusRequestSeq, setSearchFocusRequestSeq] = useState<number>(0);
   const [toolsDragY, setToolsDragY] = useState<number>(0);
   const toolsSwipeRef = useRef<{ startY: number; startTime: number } | null>(
     null
@@ -664,10 +665,20 @@ export default function App() {
         if (isPhoneBar) {
           setIsStudyDrawerOpen(false);
         }
-        setIsSearchBarOpen((prev) => {
-          if (prev) setActiveSearchTarget(null);
-          return !prev;
-        });
+        const activeEl =
+          typeof document !== 'undefined'
+            ? (document.activeElement as HTMLElement | null)
+            : null;
+        const isSearchInputFocused =
+          activeEl instanceof HTMLInputElement && activeEl.type === 'search';
+        if (isSearchBarOpen && !isSearchInputFocused) {
+          setSearchFocusRequestSeq((seq) => seq + 1);
+        } else {
+          setIsSearchBarOpen((prev) => {
+            if (prev) setActiveSearchTarget(null);
+            return !prev;
+          });
+        }
       } else if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const target = e.target as HTMLElement | null;
         if (
@@ -687,6 +698,33 @@ export default function App() {
         setActiveSearchTarget(null);
         setIsOverviewOpen((prev) => !prev);
       } else if (e.key === 'Escape') {
+        if (isDocMenuOpen) {
+          if (renamingDocId !== null) {
+            setRenamingDocId(null);
+            setRenamingTitle('');
+            return;
+          }
+          if (isCreatingFolder) {
+            setIsCreatingFolder(false);
+            return;
+          }
+          if (confirmDeleteDocId !== null) {
+            setConfirmDeleteDocId(null);
+            return;
+          }
+          if (confirmDeleteFolder !== null) {
+            setConfirmDeleteFolder(null);
+            return;
+          }
+          if (movingDocId !== null) {
+            setMovingDocId(null);
+            return;
+          }
+          if (libraryQuery.trim()) {
+            setLibraryQuery('');
+            return;
+          }
+        }
         setIsDocMenuOpen(false);
         setIsToolsMenuOpen(false);
         setMovingDocId(null);
@@ -703,7 +741,19 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isSearchBarOpen, isStudyDrawerOpen, exportFallbackPayload, isPhoneBar]);
+  }, [
+    isSearchBarOpen,
+    isStudyDrawerOpen,
+    exportFallbackPayload,
+    isPhoneBar,
+    isDocMenuOpen,
+    renamingDocId,
+    isCreatingFolder,
+    confirmDeleteDocId,
+    confirmDeleteFolder,
+    movingDocId,
+    libraryQuery,
+  ]);
 
   const currentDocument = useMemo(() => {
     return (
@@ -749,11 +799,7 @@ export default function App() {
     const set = new Set<string>();
     folders.forEach((f) => set.add(f));
     documents.forEach((d) => {
-      if (
-        d.folderName &&
-        d.folderName !== 'Klinisk fysiologi' &&
-        d.folderName !== 'Maskininlärning'
-      ) {
+      if (d.folderName) {
         set.add(d.folderName);
       }
     });
@@ -847,6 +893,9 @@ export default function App() {
       showToast(`Renamed to "${trimmed}".`);
     } catch (err) {
       console.error('Failed to persist document rename:', err);
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === docId ? { ...d, title: target.title } : d))
+      );
       showToast('Could not save the new title.');
     }
   };
@@ -968,6 +1017,9 @@ export default function App() {
       });
       return;
     }
+    if (res.method === 'cancelled') {
+      return;
+    }
     if (res.method === 'share') {
       showToast(`Shared notes for "${currentDocument.title}".`);
     } else if (res.method === 'clipboard') {
@@ -1038,6 +1090,9 @@ export default function App() {
           mimeType: 'application/json;charset=utf-8',
           copiedToClipboard: res.copiedToClipboard,
         });
+        return;
+      }
+      if (res.method === 'cancelled') {
         return;
       }
       if (res.method === 'share') {
@@ -1550,7 +1605,10 @@ export default function App() {
                 {/* Move to folder */}
                 <button
                   type="button"
-                  onClick={() => setMovingDocId(isMoving ? null : doc.id)}
+                  onClick={() => {
+                    setConfirmDeleteDocId(null);
+                    setMovingDocId(isMoving ? null : doc.id);
+                  }}
                   aria-label={`Move ${doc.title} to folder`}
                   title="Move to folder"
                   className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
@@ -1567,12 +1625,19 @@ export default function App() {
                 {/* Delete document */}
                 <button
                   type="button"
-                  onClick={() =>
-                    setConfirmDeleteDocId(isConfirmingDelete ? null : doc.id)
-                  }
+                  disabled={documents.length <= 1}
+                  onClick={() => {
+                    if (documents.length <= 1) return;
+                    setMovingDocId(null);
+                    setConfirmDeleteDocId(isConfirmingDelete ? null : doc.id);
+                  }}
                   aria-label={`Delete ${doc.title}`}
-                  title="Delete PDF from library"
-                  className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                  title={
+                    documents.length <= 1
+                      ? 'At least one PDF must remain in the library'
+                      : 'Delete PDF from library'
+                  }
+                  className={`min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                     isConfirmingDelete
                       ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
                       : 'text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50'
@@ -2501,6 +2566,7 @@ export default function App() {
 
       {/* Standalone First-Time Android / App Download Box (docked cleanly above bottom bar, hidden when overlays/immersive active) */}
       <PWAInstallButton
+        readerTheme={readerTheme}
         bottomOffsetPx={
           env.layout.footerHeightPx +
           (isPhoneBar ? (isCompactLandscape ? 14 : 24) : 26)
@@ -3233,7 +3299,13 @@ export default function App() {
                 </div>
               )}
 
-              {libraryQuery.trim() && filteredSortedDocuments.length === 0 && (
+              {libraryQuery.trim() &&
+                filteredSortedDocuments.length === 0 &&
+                !allFolderList.some((folderName) =>
+                  folderName
+                    .toLowerCase()
+                    .includes(libraryQuery.trim().toLowerCase())
+                ) && (
                 <div
                   className={`px-3 py-6 text-center text-xs ${
                     isSepia
@@ -3249,7 +3321,16 @@ export default function App() {
                 const folderDocs = filteredSortedDocuments.filter(
                   (d) => d.folderName === folderName
                 );
-                if (libraryQuery.trim() && folderDocs.length === 0) {
+                const folderNameMatches =
+                  libraryQuery.trim().length > 0 &&
+                  folderName
+                    .toLowerCase()
+                    .includes(libraryQuery.trim().toLowerCase());
+                if (
+                  libraryQuery.trim() &&
+                  folderDocs.length === 0 &&
+                  !folderNameMatches
+                ) {
                   return null;
                 }
                 const isConfirmingFolderDelete =
@@ -3475,6 +3556,7 @@ export default function App() {
         readerTheme={readerTheme}
         onNavigateToResult={handleNavigateToSearchResult}
         onClearSearch={handleClearSearch}
+        focusRequestSeq={searchFocusRequestSeq}
       />
 
       {/* Persistent Multi-File Upload Progress Banner */}
@@ -3529,7 +3611,7 @@ export default function App() {
             }px)`,
             right: 'calc(var(--sar) + 1rem)',
           }}
-          className="lector-toast-enter fixed z-50 max-w-[calc(100vw-2rem)] sm:max-w-sm px-4 py-2.5 rounded-xl bg-neutral-950/95 dark:bg-sky-600/95 backdrop-blur-md text-white text-xs font-medium shadow-xl border border-white/15 dark:border-sky-400/40 cursor-pointer"
+          className="lector-toast-enter fixed z-[80] max-w-[calc(100vw-2rem)] sm:max-w-sm px-4 py-2.5 rounded-xl bg-neutral-950/95 dark:bg-sky-600/95 backdrop-blur-md text-white text-xs font-medium shadow-xl border border-white/15 dark:border-sky-400/40 cursor-pointer"
         >
           {toastMessage}
         </div>
@@ -3576,6 +3658,13 @@ export default function App() {
       {/* Unified 3-Tab Study Drawer (Notes, Outline, Bookmarks) */}
       <StudyDrawer
         isOpen={isStudyDrawerOpen}
+        disableEscapeClose={
+          Boolean(exportFallbackPayload) ||
+          isDocMenuOpen ||
+          isToolsMenuOpen ||
+          isSearchBarOpen ||
+          isOverviewOpen
+        }
         activeTab={studyDrawerTab}
         onTabChange={setStudyDrawerTab}
         onClose={() => setIsStudyDrawerOpen(false)}

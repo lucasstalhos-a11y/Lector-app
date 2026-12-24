@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, Menu, net, protocol, shell } = require('electron');
+const { app, BrowserWindow, Menu, net, protocol, screen, shell } = require('electron');
 const {
   getMimeTypeForPath,
   isProxiedApiPath,
@@ -59,6 +59,22 @@ function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function isBoundsVisibleOnAnyDisplay(x, y, width, height) {
+  try {
+    const displays = screen.getAllDisplays();
+    if (!Array.isArray(displays) || displays.length === 0) return true;
+    return displays.some((display) => {
+      const wa = display.workArea;
+      if (!wa) return false;
+      const overlapX = Math.min(x + width, wa.x + wa.width) - Math.max(x, wa.x);
+      const overlapY = Math.min(y + height, wa.y + wa.height) - Math.max(y, wa.y);
+      return overlapX >= 100 && overlapY >= 60;
+    });
+  } catch {
+    return false;
+  }
+}
+
 function loadWindowBounds() {
   const defaults = { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
   try {
@@ -71,8 +87,12 @@ function loadWindowBounds() {
     const bounds = { width, height };
 
     if (isFiniteNumber(data.x) && isFiniteNumber(data.y)) {
-      bounds.x = Math.round(data.x);
-      bounds.y = Math.round(data.y);
+      const x = Math.round(data.x);
+      const y = Math.round(data.y);
+      if (isBoundsVisibleOnAnyDisplay(x, y, width, height)) {
+        bounds.x = x;
+        bounds.y = y;
+      }
     }
     return bounds;
   } catch {
@@ -330,8 +350,8 @@ function createWindow() {
     if (url.startsWith(`${APP_ORIGIN}/`) || url === APP_ORIGIN) {
       return;
     }
+    event.preventDefault();
     if (/^https?:\/\//i.test(url)) {
-      event.preventDefault();
       shell.openExternal(url);
     }
   });

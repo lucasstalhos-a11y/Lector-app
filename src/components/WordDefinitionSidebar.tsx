@@ -683,6 +683,8 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
           onTouchMove={isPhoneBottomSheet && !isHoverPreview ? handleSheetTouchMove : undefined}
           onTouchEnd={isPhoneBottomSheet && !isHoverPreview ? handleSheetTouchEnd : undefined}
           className={`${
+            isPhoneBottomSheet && !isHoverPreview ? 'touch-none ' : ''
+          }${
             isCompactLandscape
               ? 'px-3.5 pt-2.5 pb-2'
               : isPhoneBottomSheet
@@ -746,61 +748,73 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
-              <div
-                role="group"
-                aria-label={labels.switchAria}
-                title={labels.switchAria}
-                className={`inline-flex items-center rounded-xl p-0.5 text-[11px] font-semibold ${
+            {isHoverPreview ? (
+              <span
+                className={`shrink-0 text-[11px] font-medium ${
                   isSepia
-                    ? 'bg-[#EFE5CE]'
-                    : 'bg-neutral-100 dark:bg-neutral-900'
+                    ? 'text-[#7A664D]'
+                    : 'text-neutral-400 dark:text-neutral-500'
                 }`}
               >
-                {langOptions.map((opt) => (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    aria-pressed={displayLang === opt.code}
-                    aria-label={opt.aria}
-                    onClick={() => void loadExplanation(target, opt.code)}
-                    className={`${
-                      env.layout.isTouchFriendly
-                        ? 'px-2.5 min-h-[34px] inline-flex items-center justify-center'
-                        : 'px-1.5 py-0.5 text-[10px]'
-                    } rounded-lg cursor-pointer transition-colors ${
-                      displayLang === opt.code
-                        ? isSepia
-                          ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
-                          : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
-                        : isSepia
-                          ? 'text-[#6B5740] hover:text-[#2F2418]'
-                          : 'text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+                Click word to pin
+              </span>
+            ) : (
+              <div className="flex items-center gap-1 shrink-0">
+                <div
+                  role="group"
+                  aria-label={labels.switchAria}
+                  title={labels.switchAria}
+                  className={`inline-flex items-center rounded-xl p-0.5 text-[11px] font-semibold ${
+                    isSepia
+                      ? 'bg-[#EFE5CE]'
+                      : 'bg-neutral-100 dark:bg-neutral-900'
+                  }`}
+                >
+                  {langOptions.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      aria-pressed={displayLang === opt.code}
+                      aria-label={opt.aria}
+                      onClick={() => void loadExplanation(target, opt.code)}
+                      className={`${
+                        env.layout.isTouchFriendly
+                          ? 'px-2.5 min-h-[34px] inline-flex items-center justify-center'
+                          : 'px-1.5 py-0.5 text-[10px]'
+                      } rounded-lg cursor-pointer transition-colors ${
+                        displayLang === opt.code
+                          ? isSepia
+                            ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
+                            : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
+                          : isSepia
+                            ? 'text-[#6B5740] hover:text-[#2F2418]'
+                            : 'text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
 
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label={labels.closeLabel}
-                title={labels.closeTitle}
-                className={`${
-                  env.layout.isTouchFriendly
-                    ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
-                    : 'p-1'
-                } rounded-xl cursor-pointer transition-colors ${
-                  isSepia
-                    ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
-                    : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
-                }`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label={labels.closeLabel}
+                  title={labels.closeTitle}
+                  className={`${
+                    env.layout.isTouchFriendly
+                      ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
+                      : 'p-1'
+                  } rounded-xl cursor-pointer transition-colors ${
+                    isSepia
+                      ? 'text-[#6B5740] hover:text-[#2F2418] hover:bg-[#EFE5CE]'
+                      : 'text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
+                  }`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -928,30 +942,32 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
               </div>
 
               {/* Spela upp härifrån-knapp */}
-              <div
-                className={`pt-3 border-t ${
-                  isSepia
-                    ? 'border-[#E8DBC0]'
-                    : 'border-neutral-100 dark:border-neutral-800/80'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    onPlayFromWord(target.paragraphId, target.wordIdx)
-                  }
-                  className={`w-full inline-flex items-center justify-center gap-2 px-3.5 ${
-                    env.layout.isTouchFriendly ? 'min-h-[44px]' : 'py-2'
-                  } rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+              {!isHoverPreview && (
+                <div
+                  className={`pt-3 border-t ${
                     isSepia
-                      ? 'bg-[#EFE5CE] hover:bg-[#E5D7B8] text-[#2F2418]'
-                      : 'bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100'
+                      ? 'border-[#E8DBC0]'
+                      : 'border-neutral-100 dark:border-neutral-800/80'
                   }`}
                 >
-                  <Play className="w-3.5 h-3.5 fill-current text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span className="truncate">{labels.playFrom}</span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPlayFromWord(target.paragraphId, target.wordIdx)
+                    }
+                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 ${
+                      env.layout.isTouchFriendly ? 'min-h-[44px]' : 'py-2'
+                    } rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                      isSepia
+                        ? 'bg-[#EFE5CE] hover:bg-[#E5D7B8] text-[#2F2418]'
+                        : 'bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-900 dark:text-neutral-100'
+                    }`}
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span className="truncate">{labels.playFrom}</span>
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>

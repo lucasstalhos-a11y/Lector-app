@@ -4149,7 +4149,7 @@ test('Local Export: sanitizes filenames, downloads on desktop, cascades mobile s
       mimeType: 'text/markdown;charset=utf-8',
       preferMobileShare: true,
     });
-    assert.deepEqual(abortRes, { method: 'share', filename: 'notes.md' });
+    assert.deepEqual(abortRes, { method: 'cancelled', filename: 'notes.md' });
     assert.equal(shareCalls.length, 1);
 
     // 6. Mobile Web Share: file share fails (non-AbortError) -> falls back to text share

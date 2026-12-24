@@ -71,6 +71,24 @@ export function AppUpdateBanner({
     };
   }, []);
 
+  useEffect(() => {
+    if (downloadState !== 'needs-permission' || platform !== 'android') return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      void LectorUpdater.canRequestPackageInstalls()
+        .then((perm) => {
+          if (perm.granted) {
+            setDownloadState('idle');
+          }
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [downloadState, platform]);
+
   if (!pwaUpdateReady && !releaseUpdate) return null;
 
   const isSepia = readerTheme === 'sepia';
@@ -133,6 +151,11 @@ export function AppUpdateBanner({
         fileName: primaryAsset.name,
       });
 
+      if (res.cancelled) {
+        setDownloadState('idle');
+        return;
+      }
+
       if (res.needsPermission) {
         setDownloadState('needs-permission');
         return;
@@ -161,6 +184,22 @@ export function AppUpdateBanner({
       setDownloadState('error');
       setErrorMessage('Could not open Android install settings.');
     }
+  };
+
+  const handleDismiss = () => {
+    if (downloadState === 'downloading' && platform === 'android') {
+      void LectorUpdater.cancelDownload().catch(() => undefined);
+      setDownloadState('idle');
+    }
+    onDismiss();
+  };
+
+  const handleSkipVersion = (version: string) => {
+    if (downloadState === 'downloading' && platform === 'android') {
+      void LectorUpdater.cancelDownload().catch(() => undefined);
+      setDownloadState('idle');
+    }
+    onSkipVersion(version);
   };
 
   const handlePrimaryAction = () => {
@@ -245,8 +284,8 @@ export function AppUpdateBanner({
                 type="button"
                 aria-label="Dismiss update notice for now"
                 tabIndex={isHidden ? -1 : 0}
-                onClick={onDismiss}
-                className={`min-w-[32px] min-h-[32px] -mt-1 -mr-1 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                onClick={handleDismiss}
+                className={`min-w-[44px] min-h-[44px] -mt-1.5 -mr-1.5 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                   isSepia
                     ? 'text-[#6A543B] hover:bg-[#EAE0C8]'
                     : 'text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800'
@@ -327,7 +366,7 @@ export function AppUpdateBanner({
                         type="button"
                         tabIndex={isHidden ? -1 : 0}
                         onClick={() => void handleOpenInstallSettings()}
-                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                        className="min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
                       >
                         Open Settings
                       </button>
@@ -335,7 +374,7 @@ export function AppUpdateBanner({
                         type="button"
                         tabIndex={isHidden ? -1 : 0}
                         onClick={() => void handleAndroidDownloadAndInstall()}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
+                        className={`min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
                           isSepia
                             ? 'bg-[#FDF9F0] border-[#C9B38A] text-[#2F2418]'
                             : 'bg-white dark:bg-neutral-800 border-amber-500/40 text-amber-900 dark:text-amber-100'
@@ -357,36 +396,37 @@ export function AppUpdateBanner({
             )}
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              {downloadState !== 'downloading' && (
-                <button
-                  type="button"
-                  tabIndex={isHidden ? -1 : 0}
-                  onClick={handlePrimaryAction}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                >
-                  {pwaUpdateReady ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                      <span>Reload to Update</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {platform === 'android'
-                          ? 'Download & Install'
-                          : 'Download Update'}
-                      </span>
-                    </>
-                  )}
-                </button>
-              )}
+              {downloadState !== 'downloading' &&
+                downloadState !== 'needs-permission' && (
+                  <button
+                    type="button"
+                    tabIndex={isHidden ? -1 : 0}
+                    onClick={handlePrimaryAction}
+                    className="min-h-[44px] min-w-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                  >
+                    {pwaUpdateReady ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                        <span>Reload to Update</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {platform === 'android'
+                            ? 'Download & Install'
+                            : 'Download Update'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
 
               <button
                 type="button"
                 tabIndex={isHidden ? -1 : 0}
-                onClick={onDismiss}
-                className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                onClick={handleDismiss}
+                className={`min-h-[44px] min-w-[40px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
                   isSepia
                     ? 'border-[#D9C7A3] bg-[#F4EEDC] hover:bg-[#EAE0C8] text-[#4A3823]'
                     : 'border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200'
@@ -399,8 +439,8 @@ export function AppUpdateBanner({
                 <button
                   type="button"
                   tabIndex={isHidden ? -1 : 0}
-                  onClick={() => onSkipVersion(releaseUpdate.version)}
-                  className={`min-h-[36px] px-2 py-1 text-[11px] font-medium hover:underline cursor-pointer ${
+                  onClick={() => handleSkipVersion(releaseUpdate.version)}
+                  className={`min-h-[44px] min-w-[40px] px-2.5 py-1.5 text-[11px] font-medium hover:underline cursor-pointer ${
                     isSepia
                       ? 'text-[#7A6246]'
                       : 'text-neutral-500 dark:text-neutral-400'

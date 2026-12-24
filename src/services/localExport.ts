@@ -2,7 +2,7 @@ import type { HighlightAnnotation, StudyDocument } from '../types/study';
 import type { WorkspaceBundle } from './db';
 
 export interface ExportTextResult {
-  method: 'share' | 'download' | 'clipboard' | 'fallback';
+  method: 'share' | 'download' | 'clipboard' | 'fallback' | 'cancelled';
   filename: string;
   copiedToClipboard?: boolean;
   needsFallbackSheet?: boolean;
@@ -98,7 +98,7 @@ export async function exportTextFile(params: {
         }
       } catch (err: unknown) {
         if (isAbortError(err)) {
-          return { method: 'share', filename: finalName };
+          return { method: 'cancelled', filename: finalName };
         }
         // Fall through to text share or clipboard fallback
       }
@@ -110,7 +110,7 @@ export async function exportTextFile(params: {
         return { method: 'share', filename: finalName };
       } catch (err: unknown) {
         if (isAbortError(err)) {
-          return { method: 'share', filename: finalName };
+          return { method: 'cancelled', filename: finalName };
         }
         // Fall through to clipboard fallback
       }

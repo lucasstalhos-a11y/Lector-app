@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Smartphone, X, Share, MoreVertical, Download } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useEnvironment } from '../hooks/useEnvironment';
+import type { ReaderTheme } from '../types/study';
 
 interface PWAInstallButtonProps {
   /** Pixel offset from the bottom edge (strictly above the floating audio bar). */
@@ -10,11 +11,14 @@ interface PWAInstallButtonProps {
   topOffsetPx?: number;
   /** Hides the floating box smoothly during focus/immersive reading or open overlays. */
   isHidden?: boolean;
+  /** Active reader theme for consistent Light/Dark/Sepia styling. */
+  readerTheme?: ReaderTheme;
 }
 
 export function PWAInstallButton({
   bottomOffsetPx,
   isHidden = false,
+  readerTheme,
 }: PWAInstallButtonProps) {
   const env = useEnvironment();
   const {
@@ -26,6 +30,8 @@ export function PWAInstallButton({
     dismissInstallBox,
   } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+
+  const isSepia = readerTheme === 'sepia';
 
   const closeGuideAndComplete = () => {
     setShowGuide(false);
@@ -79,16 +85,46 @@ export function PWAInstallButton({
               : 'opacity-100 translate-y-0 pointer-events-auto'
           }`}
         >
-          <div className="liquid-glass-bar flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-2xl text-black dark:text-white shadow-lg border border-sky-500/30 dark:border-sky-400/25">
-            <div className="w-8 h-8 rounded-xl bg-sky-500/15 dark:bg-sky-400/20 border border-sky-500/25 dark:border-sky-400/25 flex items-center justify-center shrink-0">
-              <Smartphone className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+          <div
+            className={`liquid-glass-bar flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-2xl shadow-lg border ${
+              isSepia
+                ? 'border-[#C9B38A] text-[#2F2418]'
+                : 'text-black dark:text-white border-sky-500/30 dark:border-sky-400/25'
+            }`}
+          >
+            <div
+              className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+                isSepia
+                  ? 'bg-[#EAE0C8] border-[#C9B38A]'
+                  : 'bg-sky-500/15 dark:bg-sky-400/20 border-sky-500/25 dark:border-sky-400/25'
+              }`}
+            >
+              <Smartphone
+                className={`w-4 h-4 ${
+                  isSepia
+                    ? 'text-[#5A4228]'
+                    : 'text-sky-600 dark:text-sky-400'
+                }`}
+              />
             </div>
 
             <div className="flex flex-col flex-1 min-w-0 pr-0.5">
-              <span className="text-xs font-semibold leading-tight truncate text-neutral-900 dark:text-white">
+              <span
+                className={`text-xs font-semibold leading-tight truncate ${
+                  isSepia
+                    ? 'text-[#2F2418]'
+                    : 'text-neutral-900 dark:text-white'
+                }`}
+              >
                 {titleLabel}
               </span>
-              <span className="text-[10px] leading-tight text-neutral-600 dark:text-neutral-300 truncate">
+              <span
+                className={`text-[10px] leading-tight truncate ${
+                  isSepia
+                    ? 'text-[#6A543B]'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
                 {platform === 'android'
                   ? 'Standalone app'
                   : 'Offline fullscreen'}
@@ -118,7 +154,11 @@ export function PWAInstallButton({
                 env.layout.isTouchFriendly
                   ? 'min-w-[38px] min-h-[38px] inline-flex items-center justify-center'
                   : 'p-1.5'
-              } rounded-xl text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-slate-900/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0`}
+              } rounded-xl transition-colors cursor-pointer shrink-0 ${
+                isSepia
+                  ? 'text-[#6A543B] hover:text-[#2F2418] hover:bg-[#EAE0C8]'
+                  : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-slate-900/10 dark:hover:bg-white/10'
+              }`}
             >
               <X className="w-4 h-4" />
             </button>
@@ -141,20 +181,27 @@ export function PWAInstallButton({
         >
           <div
             className="fixed inset-0 bg-neutral-950/45 backdrop-blur-[2px]"
-            onClick={() => {
-              setShowGuide(false);
-              dismissInstallBox('dismissed');
-            }}
+            onClick={() => setShowGuide(false)}
           />
           <div
             style={{
               maxHeight: 'calc(100dvh - var(--sat) - var(--sab) - 2rem)',
             }}
-            className="relative z-10 w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 shadow-2xl p-4 text-xs text-black dark:text-white space-y-3"
+            className={`relative z-10 w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border shadow-2xl p-4 text-xs space-y-3 ${
+              isSepia
+                ? 'bg-[#FDF9F0] border-[#C9B38A] text-[#2F2418]'
+                : 'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
+            }`}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Smartphone className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <Smartphone
+                  className={`w-4 h-4 shrink-0 ${
+                    isSepia
+                      ? 'text-[#5A4228]'
+                      : 'text-sky-600 dark:text-sky-400'
+                  }`}
+                />
                 <h2 className="font-display font-bold text-sm">
                   {platform === 'android'
                     ? 'Install Android App'
@@ -166,22 +213,29 @@ export function PWAInstallButton({
               <button
                 type="button"
                 aria-label="Close"
-                onClick={() => {
-                  setShowGuide(false);
-                  dismissInstallBox('dismissed');
-                }}
+                onClick={() => setShowGuide(false)}
                 className={`${
                   env.layout.isTouchFriendly
                     ? 'min-w-[44px] min-h-[44px] inline-flex items-center justify-center'
                     : 'p-1'
-                } rounded-xl text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer`}
+                } rounded-xl cursor-pointer ${
+                  isSepia
+                    ? 'text-[#6A543B] hover:bg-[#EAE0C8]'
+                    : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                }`}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {platform === 'ios' ? (
-              <p className="text-neutral-600 dark:text-neutral-300 leading-relaxed">
+              <p
+                className={`leading-relaxed ${
+                  isSepia
+                    ? 'text-[#5A4228]'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
                 In Safari, tap the{' '}
                 <Share className="inline w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />{' '}
                 <strong>Share</strong> button and choose{' '}
@@ -189,7 +243,13 @@ export function PWAInstallButton({
                 reading.
               </p>
             ) : (
-              <p className="text-neutral-600 dark:text-neutral-300 leading-relaxed">
+              <p
+                className={`leading-relaxed ${
+                  isSepia
+                    ? 'text-[#5A4228]'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
                 Open your browser&apos;s{' '}
                 <MoreVertical className="inline w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />{' '}
                 menu and choose <strong>Install app</strong> (or{' '}
