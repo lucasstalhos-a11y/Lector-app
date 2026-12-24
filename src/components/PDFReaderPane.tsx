@@ -897,7 +897,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                     ? underlineComment
                       ? `Comment: ${underlineComment} (Click to edit or remove)`
                       : 'Click to add comment or remove underline'
-                    : `Click to view definition for "${part}"`
+                    : undefined
               }
               className={`inline cursor-pointer ${isSpeakingThis ? '' : 'transition-colors'} focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 ${wordStyleClass}`}
             >
@@ -1161,7 +1161,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                   ? underlineComment
                     ? `Comment: ${underlineComment} (Click to edit or remove)`
                     : 'Click to add comment or remove underline'
-                  : `Click to view definition for "${part}"`
+                  : undefined
             }
             className={`pointer-events-auto absolute flex items-center whitespace-nowrap overflow-hidden select-text cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 ${fontCls} ${overlayClass}`}
           >
@@ -1202,7 +1202,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
               title={
                 isActivelyPlaying
                   ? `Click to jump and read from "${part}"`
-                  : `Click to view definition for "${part}"`
+                  : undefined
               }
               className={`pointer-events-auto cursor-pointer absolute ${overlayClass}`}
             />
@@ -1686,6 +1686,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     wordKey: string;
   } | null>(null);
   const lastTouchHoldOpenMsRef = useRef<number>(0);
+  const touchHoldScrollTopRef = useRef<number>(0);
+  const touchHoldCleanupRef = useRef<(() => void) | null>(null);
   const followMeasureRafRef = useRef<number | null>(null);
   const [cuedWordTarget, setCuedWordTarget] = useState<{
     pageNumber: number;
@@ -1815,6 +1817,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       clearTimeout(hoverDwellTimerRef.current);
       hoverDwellTimerRef.current = null;
     }
+    if (touchHoldTimerRef.current !== null) {
+      clearTimeout(touchHoldTimerRef.current);
+      touchHoldTimerRef.current = null;
+    }
+    if (touchHoldCleanupRef.current) {
+      const cleanup = touchHoldCleanupRef.current;
+      touchHoldCleanupRef.current = null;
+      cleanup();
+    }
+    touchHoldAnchorRef.current = null;
     hoverAnchorRef.current = null;
     hoverWordKeyRef.current = null;
     cancelPrefetchWordDefinition();
@@ -2079,6 +2091,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       if (hoverDwellTimerRef.current !== null) {
         clearTimeout(hoverDwellTimerRef.current);
       }
+      if (touchHoldTimerRef.current !== null) {
+        clearTimeout(touchHoldTimerRef.current);
+        touchHoldTimerRef.current = null;
+      }
+      if (touchHoldCleanupRef.current) {
+        const cleanup = touchHoldCleanupRef.current;
+        touchHoldCleanupRef.current = null;
+        cleanup();
+      }
+      touchHoldAnchorRef.current = null;
       cancelPrefetchWordDefinition();
       cancelFollowCamera();
     };
@@ -3757,7 +3779,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
 
       const paraInfo = paragraphTokenLookupRef.current.get(paraId);
-      const rawToken = paraInfo?.tokens[wordIdx] || '';
+      const rawToken =
+        paraInfo?.tokens[wordIdx] || (wordEl.textContent || '').trim();
       if (!paraInfo || !isHoverableWordToken(rawToken)) {
         cancelHoverDwell();
         return;
@@ -3792,11 +3815,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             wordSidebarModeRef.current === 'pinned') ||
           underlinePopoverStateRef.current !== null
         ) {
+          hoverWordKeyRef.current = null;
+          hoverAnchorRef.current = null;
           return;
         }
-        const sel =
-          typeof window !== 'undefined' ? window.getSelection() : null;
-        if (sel && sel.toString().trim().length >= 2) return;
 
         const cleanTok = cleanWordToken(rawToken) || rawToken;
         wordSidebarModeRef.current = 'hover';
@@ -3818,6 +3840,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       clearTimeout(touchHoldTimerRef.current);
       touchHoldTimerRef.current = null;
     }
+    if (touchHoldCleanupRef.current) {
+      const cleanup = touchHoldCleanupRef.current;
+      touchHoldCleanupRef.current = null;
+      cleanup();
+    }
     touchHoldAnchorRef.current = null;
   }, []);
 
@@ -3831,11 +3858,40 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       if (!Number.isFinite(wordIdx) || wordIdx < 0) return;
 
       const paraInfo = paragraphTokenLookupRef.current.get(paraId);
-      const rawToken = paraInfo?.tokens[wordIdx] || '';
+      const rawToken =
+        paraInfo?.tokens[wordIdx] || (wordEl.textContent || '').trim();
       if (!paraInfo || !isHoverableWordToken(rawToken)) return;
 
       const wordKey = `${paraId}:${wordIdx}`;
+      const startScrollTop = scrollContainerRef.current?.scrollTop ?? 0;
+      touchHoldScrollTopRef.current = startScrollTop;
       touchHoldAnchorRef.current = { x: clientX, y: clientY, wordKey };
+
+      // Attach temporary release/scroll listeners so even if Android/iOS emits
+      // `touchcancel` around ~450ms when starting OS long-press selection, holding
+      // the finger still completes the 2s lookup, while lifting or scrolling cancels it.
+      const scrollEl = scrollContainerRef.current;
+      const onWindowTouchEnd = () => cancelTouchHold();
+      const onWindowPointerUp = (ev: PointerEvent) => {
+        if (ev.pointerType === 'touch') {
+          cancelTouchHold();
+        }
+      };
+      const onContainerScroll = () => {
+        const curTop = scrollEl?.scrollTop ?? 0;
+        if (Math.abs(curTop - startScrollTop) >= 6) {
+          cancelTouchHold();
+        }
+      };
+
+      window.addEventListener('touchend', onWindowTouchEnd, { passive: true });
+      window.addEventListener('pointerup', onWindowPointerUp, { passive: true });
+      scrollEl?.addEventListener('scroll', onContainerScroll, { passive: true });
+      touchHoldCleanupRef.current = () => {
+        window.removeEventListener('touchend', onWindowTouchEnd);
+        window.removeEventListener('pointerup', onWindowPointerUp);
+        scrollEl?.removeEventListener('scroll', onContainerScroll);
+      };
 
       const docLangPrefix = currentDocLangRef.current.slice(
         0,
@@ -3852,8 +3908,17 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       touchHoldTimerRef.current = setTimeout(() => {
         touchHoldTimerRef.current = null;
         if (touchHoldAnchorRef.current?.wordKey !== wordKey) return;
+        if (touchHoldCleanupRef.current) {
+          const cleanup = touchHoldCleanupRef.current;
+          touchHoldCleanupRef.current = null;
+          cleanup();
+        }
         touchHoldAnchorRef.current = null;
 
+        if (touchSelectionTimerRef.current !== null) {
+          clearTimeout(touchSelectionTimerRef.current);
+          touchSelectionTimerRef.current = null;
+        }
         try {
           window.getSelection()?.removeAllRanges();
         } catch {
@@ -3903,7 +3968,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       ) {
         dismissHoverSidebar();
       }
-      if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
+      if (
+        shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey) &&
+        (hoverDwellTimerRef.current !== null ||
+          (wordSidebarModeRef.current === 'hover' &&
+            selectedWordTargetRef.current !== null))
+      ) {
         return;
       }
       armHoverForWordSpan(wordEl, e.clientX, e.clientY);
@@ -4499,6 +4569,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       paragraphText: string,
       fromTouchOrSelectionChange: boolean
     ) => {
+      if (Date.now() - lastTouchHoldOpenMsRef.current < 650) {
+        return;
+      }
       const selection = window.getSelection();
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
         return;
@@ -4720,6 +4793,14 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const meta = paragraphTokenLookupRef.current.get(paraId);
       if (!meta) return;
 
+      if (touchHoldTimerRef.current !== null) {
+        const selStr = selection.toString().trim();
+        if (!selStr || !/\s/.test(selStr)) {
+          return;
+        }
+        cancelTouchHold();
+      }
+
       handleTextMouseUp(meta.pageNumber, paraId, meta.text, 'selectionchange');
     };
 
@@ -4731,7 +4812,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         touchSelectionTimerRef.current = null;
       }
     };
-  }, [env.layout.isTouchFriendly, handleTextMouseUp]);
+  }, [env.layout.isTouchFriendly, handleTextMouseUp, cancelTouchHold]);
 
   const handleSavePopoverComment = async (closeAfter: boolean = true) => {
     if (!underlinePopover || underlinePopover.kind !== 'highlight') return;
@@ -4946,7 +5027,18 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         }}
         onTouchCancel={() => {
           tapStartRef.current = null;
-          cancelTouchHold();
+          const currentScrollTop = scrollContainerRef.current?.scrollTop ?? 0;
+          if (Math.abs(currentScrollTop - touchHoldScrollTopRef.current) >= 6) {
+            cancelTouchHold();
+          }
+        }}
+        onContextMenu={(e) => {
+          if (
+            touchHoldTimerRef.current !== null ||
+            Date.now() - lastTouchHoldOpenMsRef.current < 800
+          ) {
+            e.preventDefault();
+          }
         }}
         style={{
           paddingTop: `calc(var(--sat) + ${env.layout.readerTopPaddingPx}px)`,

@@ -38,6 +38,10 @@
     touch-action: manipulation;
   }
 
+  [data-para-id][data-word-idx] {
+    -webkit-touch-callout: none;
+  }
+
   button:focus-visible,
   a:focus-visible,
   select:focus-visible,
