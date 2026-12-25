@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_VOICE_SERVER_URL = 'https://lector-voice-server.onrender.com';
-const DESKTOP_VERSION = '1.19.0';
+const DESKTOP_VERSION = '1.20.0';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptsDir, '..');

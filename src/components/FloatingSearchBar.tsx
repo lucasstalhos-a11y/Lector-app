@@ -12,6 +12,7 @@ import {
   executeAdvancedSearch,
 } from '../services/searchEngine';
 import { useEnvironment } from '../hooks/useEnvironment';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 export interface FloatingSearchBarProps {
   isOpen: boolean;
@@ -373,7 +374,8 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  const presence = useAnimatedPresence(isOpen, 160);
+  if (!presence.shouldRender) return null;
 
   const activeResult = results.length > 0 ? results[safeIndex] : null;
   const isNarrowMobile = env.isPhone || env.width < 640;
@@ -407,15 +409,20 @@ export const FloatingSearchBar: React.FC<FloatingSearchBarProps> = ({
       ref={containerRef}
       role="dialog"
       aria-label={effectiveSearchAll ? 'Find in all PDFs' : 'Find in PDF'}
+      data-presence={presence.isExiting ? 'exiting' : 'open'}
       style={{
         top: `calc(var(--sat) + ${topOffsetPx}px)`,
         left: 'var(--sal)',
         right: 'var(--sar)',
       }}
-      className="pointer-events-none fixed z-[45] flex justify-center px-3 lector-popover-enter"
+      className={`pointer-events-none fixed z-[45] flex justify-center px-3 ${
+        presence.isExiting ? 'lector-popover-exit' : 'lector-popover-enter'
+      }`}
     >
       <div
-        className={`pointer-events-auto w-full max-w-md rounded-2xl overflow-hidden ${cardSurfaceCls}`}
+        className={`${
+          presence.isExiting ? 'pointer-events-none' : 'pointer-events-auto'
+        } w-full max-w-md rounded-2xl overflow-hidden ${cardSurfaceCls}`}
       >
         <div
           className={`flex items-center ${

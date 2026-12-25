@@ -23,6 +23,7 @@ import type {
 import { extractPdfOutline } from '../services/outlineUtils';
 import { getPdfProxyForDocument } from '../services/pdfLoader';
 import { useEnvironment } from '../hooks/useEnvironment';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { shouldDismissSheetSwipe } from '../services/mobileReaderUtils';
 
 export type StudyDrawerTab = 'notes' | 'outline' | 'bookmarks';
@@ -241,7 +242,8 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, disableEscapeClose, editingHighlightId, editingBookmarkId, onClose]);
 
-  if (!isOpen) return null;
+  const presence = useAnimatedPresence(isOpen, 190);
+  if (!presence.shouldRender) return null;
 
   const isCompactLandscape = env.layout.isCompactLandscape;
   const isPhoneBottomSheet = env.isPhone && !isCompactLandscape;
@@ -252,10 +254,16 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
     env.layout.footerHeightPx + (isCompactLandscape ? 12 : 16);
 
   const positionClass = isPhoneBottomSheet
-    ? 'fixed inset-x-0 bottom-0 z-[48] rounded-t-[24px] rounded-b-none shadow-2xl lector-sheet-enter'
+    ? `fixed inset-x-0 bottom-0 z-[48] rounded-t-[24px] rounded-b-none shadow-2xl ${
+        presence.isExiting ? 'lector-sheet-exit' : 'lector-sheet-enter'
+      }`
     : isCompactLandscape
-      ? 'fixed z-[48] w-[min(360px,78vw)] rounded-2xl shadow-2xl lector-sidebar-enter'
-      : 'fixed z-[48] w-[350px] max-w-[calc(100vw-1.5rem)] rounded-2xl shadow-2xl lector-sidebar-enter';
+      ? `fixed z-[48] w-[min(360px,78vw)] rounded-2xl shadow-2xl ${
+          presence.isExiting ? 'lector-sidebar-exit-left' : 'lector-sidebar-enter'
+        }`
+      : `fixed z-[48] w-[350px] max-w-[calc(100vw-1.5rem)] rounded-2xl shadow-2xl ${
+          presence.isExiting ? 'lector-sidebar-exit-left' : 'lector-sidebar-enter'
+        }`;
 
   const positionStyle: React.CSSProperties = isPhoneBottomSheet
     ? {
@@ -387,14 +395,19 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
         <div
           aria-hidden="true"
           onClick={onClose}
-          className="fixed inset-0 z-[47] bg-neutral-900/40 lector-backdrop-enter cursor-pointer"
+          className={`fixed inset-0 z-[47] bg-neutral-900/40 cursor-pointer ${
+            presence.isExiting ? 'lector-backdrop-exit' : 'lector-backdrop-enter'
+          }`}
         />
       )}
       <aside
         role="region"
         aria-label="Study drawer"
+        data-presence={presence.isExiting ? 'exiting' : 'open'}
         style={positionStyle}
-        className={`${positionClass} ${surfaceClass} backdrop-blur-xl border flex flex-col overflow-hidden font-sans`}
+        className={`${positionClass} ${surfaceClass} ${
+          presence.isExiting ? 'pointer-events-none' : ''
+        } backdrop-blur-xl border flex flex-col overflow-hidden font-sans`}
       >
         {/* Top swipe drag handle on phone bottom sheet */}
         {isPhoneBottomSheet && (
@@ -449,14 +462,23 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
             </button>
           </div>
 
-          {/* Tab Bar */}
+          {/* Tab Bar with sliding GPU pill indicator */}
           <div
             role="tablist"
             aria-label="Study drawer sections"
-            className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${
+            className={`relative grid grid-cols-3 gap-1 p-1 rounded-xl ${
               isSepia ? 'bg-[#EFE5CE]' : 'bg-slate-200/70 dark:bg-neutral-900'
             }`}
           >
+            <div
+              aria-hidden="true"
+              style={{
+                transform: `translate3d(${Math.max(0, tabs.findIndex((t) => t.id === activeTab)) * 100}%, 0, 0)`,
+              }}
+              className={`lector-segment-thumb pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-lg shadow-xs ${
+                isSepia ? 'bg-[#FDF9F0]' : 'bg-white dark:bg-neutral-800'
+              }`}
+            />
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -466,13 +488,13 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onTabChange(tab.id)}
-                  className={`lector-press inline-flex items-center justify-center gap-1 px-1.5 ${
+                  className={`lector-press relative z-10 inline-flex items-center justify-center gap-1 px-1.5 ${
                     isTouch ? 'min-h-[40px]' : 'py-1.5'
                   } rounded-lg text-[11px] font-semibold transition-colors cursor-pointer min-w-0 ${
                     active
                       ? isSepia
-                        ? 'bg-[#FDF9F0] text-[#2F2418] shadow-xs'
-                        : 'bg-white dark:bg-neutral-800 text-black dark:text-white shadow-xs'
+                        ? 'text-[#2F2418]'
+                        : 'text-black dark:text-white'
                       : isSepia
                         ? 'text-[#6B5740] hover:text-[#2F2418]'
                         : 'text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white'

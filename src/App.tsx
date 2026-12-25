@@ -100,6 +100,7 @@ import {
 } from './services/readingTimer';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useAnimatedPresence } from './hooks/useAnimatedPresence';
 import { useEnvironment } from './hooks/useEnvironment';
 import {
   registerAndroidBackButtonHandler,
@@ -563,6 +564,10 @@ export default function App() {
   const isCompactLandscape = env.layout.isCompactLandscape;
   const isPhoneBar = env.isPhone || isCompactLandscape || env.width < 680;
   const isCompactTopBar = (env.isTablet && !env.isLandscape) || env.width < 960;
+  const toolsPresence = useAnimatedPresence(isPhoneBar && isToolsMenuOpen, 190);
+  const libraryPresence = useAnimatedPresence(isDocMenuOpen, 190);
+  const activeThemeIdx =
+    readerTheme === 'light' ? 0 : readerTheme === 'sepia' ? 1 : 2;
 
   useEffect(() => {
     if (!isPhoneBar && isToolsMenuOpen) {
@@ -2402,23 +2407,36 @@ export default function App() {
             <div
               role="group"
               aria-label="Reader color theme"
-              className="flex items-center p-0.5 bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl shrink-0"
+              className="relative grid grid-cols-3 items-center p-0.5 bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl shrink-0"
             >
+              <span
+                aria-hidden="true"
+                className={`lector-segment-thumb pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-lg shadow-xs ring-1 ${
+                  readerTheme === 'light'
+                    ? 'bg-white ring-slate-900/10'
+                    : readerTheme === 'sepia'
+                      ? 'bg-[#F4EEDC] ring-[#8C6D46]/30'
+                      : 'bg-neutral-950/90 ring-white/25'
+                }`}
+                style={{
+                  transform: `translate3d(${activeThemeIdx * 100}%, 0, 0)`,
+                }}
+              />
               <button
                 type="button"
                 aria-label="Light theme"
                 aria-pressed={readerTheme === 'light'}
                 onClick={() => setReaderTheme('light')}
                 title="Light mode (white background, black text)"
-                className={`lector-press ${
+                className={`relative z-10 inline-flex items-center justify-center lector-press ${
                   isCompactTopBar
-                    ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center'
+                    ? 'min-w-[30px] min-h-[32px]'
                     : env.isTablet
-                      ? 'min-w-[34px] min-h-[34px] inline-flex items-center justify-center'
+                      ? 'min-w-[34px] min-h-[34px]'
                       : ''
                 } p-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
                   readerTheme === 'light'
-                    ? 'bg-white text-black shadow-xs ring-1 ring-slate-900/10 font-semibold'
+                    ? 'text-black font-semibold'
                     : 'text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white'
                 }`}
               >
@@ -2430,15 +2448,15 @@ export default function App() {
                 aria-pressed={readerTheme === 'sepia'}
                 onClick={() => setReaderTheme('sepia')}
                 title="Sepia mode"
-                className={`lector-press ${
+                className={`relative z-10 inline-flex items-center justify-center lector-press ${
                   isCompactTopBar
-                    ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center px-1.5'
+                    ? 'min-w-[30px] min-h-[32px] px-1.5'
                     : env.isTablet
-                      ? 'min-w-[34px] min-h-[34px] inline-flex items-center justify-center px-1.5'
+                      ? 'min-w-[34px] min-h-[34px] px-1.5'
                       : 'px-2'
                 } py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
                   readerTheme === 'sepia'
-                    ? 'bg-[#F4EEDC] text-[#3A2C1E] shadow-xs ring-1 ring-[#8C6D46]/30'
+                    ? 'text-[#3A2C1E]'
                     : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white'
                 }`}
               >
@@ -2450,15 +2468,15 @@ export default function App() {
                 aria-pressed={readerTheme === 'dark'}
                 onClick={() => setReaderTheme('dark')}
                 title="Dark mode (black background, white text)"
-                className={`lector-press ${
+                className={`relative z-10 inline-flex items-center justify-center lector-press ${
                   isCompactTopBar
-                    ? 'min-w-[30px] min-h-[32px] inline-flex items-center justify-center'
+                    ? 'min-w-[30px] min-h-[32px]'
                     : env.isTablet
-                      ? 'min-w-[34px] min-h-[34px] inline-flex items-center justify-center'
+                      ? 'min-w-[34px] min-h-[34px]'
                       : ''
                 } p-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
                   readerTheme === 'dark'
-                    ? 'bg-neutral-950/90 text-white shadow-xs ring-1 ring-white/25 font-semibold'
+                    ? 'text-white font-semibold'
                     : 'text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white'
                 }`}
               >
@@ -2736,11 +2754,12 @@ export default function App() {
       />
 
       {/* Phone & Compact-Landscape Reader Tools Sheet / Popover */}
-      {isPhoneBar && isToolsMenuOpen && (
+      {toolsPresence.shouldRender && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Reader display and study tools"
+          data-presence={toolsPresence.isExiting ? 'exiting' : 'open'}
           style={
             env.isPhone && !isCompactLandscape
               ? {
@@ -2753,14 +2772,20 @@ export default function App() {
                   paddingBottom: 'calc(var(--sab) + 0.75rem)',
                 }
           }
-          className={`fixed inset-0 z-[60] flex justify-center pointer-events-auto ${
+          className={`fixed inset-0 z-[60] flex justify-center ${
+            toolsPresence.isExiting ? 'pointer-events-none' : 'pointer-events-auto'
+          } ${
             env.isPhone && !isCompactLandscape
               ? 'items-end'
               : 'items-start'
           }`}
         >
           <div
-            className="fixed inset-0 bg-neutral-900/40 lector-backdrop-enter cursor-pointer"
+            className={`fixed inset-0 bg-neutral-900/40 ${
+              toolsPresence.isExiting
+                ? 'lector-backdrop-exit'
+                : 'lector-backdrop-enter'
+            } cursor-pointer`}
             onClick={() => {
               setToolsDragY(0);
               setIsToolsMenuOpen(false);
@@ -2774,9 +2799,11 @@ export default function App() {
                       'calc(100dvh - var(--sat) - var(--env-kb-inset, 0px) - 2.5rem)',
                     paddingBottom: 'calc(var(--sab) + 1rem)',
                     transform:
-                      toolsDragY > 0 ? `translate3d(0, ${toolsDragY}px, 0)` : undefined,
+                      !toolsPresence.isExiting && toolsDragY > 0
+                        ? `translate3d(0, ${toolsDragY}px, 0)`
+                        : undefined,
                     transition:
-                      toolsDragY === 0
+                      !toolsPresence.isExiting && toolsDragY === 0
                         ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
                         : undefined,
                   }
@@ -2784,17 +2811,27 @@ export default function App() {
                     maxHeight:
                       'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset) - 2rem)',
                     transform:
-                      toolsDragY > 0 ? `translate3d(0, ${toolsDragY}px, 0)` : undefined,
+                      !toolsPresence.isExiting && toolsDragY > 0
+                        ? `translate3d(0, ${toolsDragY}px, 0)`
+                        : undefined,
                     transition:
-                      toolsDragY === 0
+                      !toolsPresence.isExiting && toolsDragY === 0
                         ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
                         : undefined,
                   }
             }
             className={`relative z-10 w-full ${
               env.isPhone && !isCompactLandscape
-                ? 'max-w-none rounded-t-[24px] rounded-b-none px-4 pt-3.5 lector-sheet-enter'
-                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} p-3.5 rounded-2xl lector-popover-enter`
+                ? `max-w-none rounded-t-[24px] rounded-b-none px-4 pt-3.5 ${
+                    toolsPresence.isExiting
+                      ? 'lector-sheet-exit'
+                      : 'lector-sheet-enter'
+                  }`
+                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} p-3.5 rounded-2xl ${
+                    toolsPresence.isExiting
+                      ? 'lector-popover-exit'
+                      : 'lector-popover-enter'
+                  }`
             } overflow-y-auto overscroll-contain liquid-glass-bar text-xs text-black dark:text-white space-y-3`}
           >
             {env.isPhone && !isCompactLandscape && (
@@ -2957,15 +2994,22 @@ export default function App() {
                 <div
                   role="group"
                   aria-label="PDF page layout mode"
-                  className="grid grid-cols-2 gap-1 p-1 bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl"
+                  className="relative grid grid-cols-2 gap-1 p-1 bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl"
                 >
+                  <span
+                    aria-hidden="true"
+                    className="lector-segment-thumb pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-white dark:bg-sky-500/30 shadow-xs ring-1 ring-sky-500/35"
+                    style={{
+                      transform: `translate3d(${isCurrentDocWrapped ? '0%' : '100%'}, 0, 0)`,
+                    }}
+                  />
                   <button
                     type="button"
                     aria-pressed={isCurrentDocWrapped}
                     onClick={() => setPdfViewMode('reflow')}
-                    className={`lector-press min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`relative z-10 lector-press min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       isCurrentDocWrapped
-                        ? 'bg-white dark:bg-sky-500/30 text-sky-900 dark:text-sky-100 shadow-xs ring-1 ring-sky-500/35'
+                        ? 'text-sky-900 dark:text-sky-100'
                         : 'text-neutral-600 dark:text-neutral-300'
                     }`}
                   >
@@ -2976,9 +3020,9 @@ export default function App() {
                     type="button"
                     aria-pressed={!isCurrentDocWrapped}
                     onClick={() => setPdfViewMode('original')}
-                    className={`lector-press min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`relative z-10 lector-press min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       !isCurrentDocWrapped
-                        ? 'bg-white dark:bg-sky-500/30 text-sky-900 dark:text-sky-100 shadow-xs ring-1 ring-sky-500/35'
+                        ? 'text-sky-900 dark:text-sky-100'
                         : 'text-neutral-600 dark:text-neutral-300'
                     }`}
                   >
@@ -3004,15 +3048,28 @@ export default function App() {
                 <div
                   role="group"
                   aria-label="Reader color theme"
-                  className="grid grid-cols-3 gap-1 p-1 bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl"
+                  className="relative grid grid-cols-3 gap-1 p-1 bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl"
                 >
+                  <span
+                    aria-hidden="true"
+                    className={`lector-segment-thumb pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-lg shadow-xs ${
+                      readerTheme === 'light'
+                        ? 'bg-white ring-1 ring-slate-900/10'
+                        : readerTheme === 'sepia'
+                          ? 'bg-[#F4EEDC]'
+                          : 'bg-neutral-950 ring-1 ring-white/25'
+                    }`}
+                    style={{
+                      transform: `translate3d(${activeThemeIdx * 100}%, 0, 0)`,
+                    }}
+                  />
                   <button
                     type="button"
                     aria-pressed={readerTheme === 'light'}
                     onClick={() => setReaderTheme('light')}
-                    className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`relative z-10 lector-press min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       readerTheme === 'light'
-                        ? 'bg-white text-black shadow-xs ring-1 ring-slate-900/10'
+                        ? 'text-black'
                         : 'text-neutral-600 dark:text-neutral-300'
                     }`}
                   >
@@ -3023,9 +3080,9 @@ export default function App() {
                     type="button"
                     aria-pressed={readerTheme === 'sepia'}
                     onClick={() => setReaderTheme('sepia')}
-                    className={`lector-press min-h-[44px] flex items-center justify-center rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    className={`relative z-10 lector-press min-h-[44px] flex items-center justify-center rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                       readerTheme === 'sepia'
-                        ? 'bg-[#F4EEDC] text-[#423425] shadow-xs'
+                        ? 'text-[#423425]'
                         : 'text-neutral-600 dark:text-neutral-300'
                     }`}
                   >
@@ -3035,9 +3092,9 @@ export default function App() {
                     type="button"
                     aria-pressed={readerTheme === 'dark'}
                     onClick={() => setReaderTheme('dark')}
-                    className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`relative z-10 lector-press min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       readerTheme === 'dark'
-                        ? 'bg-neutral-950 text-white shadow-xs ring-1 ring-white/25'
+                        ? 'text-white'
                         : 'text-neutral-600 dark:text-neutral-300'
                     }`}
                   >
@@ -3191,11 +3248,12 @@ export default function App() {
       )}
 
       {/* Floating Modal for PDF Library, Folders, Thumbnails, Backup/Restore, and Deletion */}
-      {isDocMenuOpen && (
+      {libraryPresence.shouldRender && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="My PDFs and Folders"
+          data-presence={libraryPresence.isExiting ? 'exiting' : 'open'}
           style={
             env.isPhone && !isCompactLandscape
               ? {
@@ -3208,14 +3266,20 @@ export default function App() {
                   paddingBottom: 'calc(var(--sab) + 0.75rem)',
                 }
           }
-          className={`fixed inset-0 z-[60] flex justify-center pointer-events-auto ${
+          className={`fixed inset-0 z-[60] flex justify-center ${
+            libraryPresence.isExiting ? 'pointer-events-none' : 'pointer-events-auto'
+          } ${
             env.isPhone && !isCompactLandscape
               ? 'items-end'
               : 'items-start'
           }`}
         >
           <div
-            className="fixed inset-0 bg-neutral-900/45 lector-backdrop-enter cursor-pointer"
+            className={`fixed inset-0 bg-neutral-900/45 ${
+              libraryPresence.isExiting
+                ? 'lector-backdrop-exit'
+                : 'lector-backdrop-enter'
+            } cursor-pointer`}
             onClick={() => {
               setIsDocMenuOpen(false);
               setMovingDocId(null);
@@ -3243,8 +3307,16 @@ export default function App() {
             }
             className={`relative z-10 w-full ${
               env.isPhone && !isCompactLandscape
-                ? 'max-w-none rounded-t-[24px] rounded-b-none lector-sheet-enter'
-                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} rounded-2xl lector-popover-enter`
+                ? `max-w-none rounded-t-[24px] rounded-b-none ${
+                    libraryPresence.isExiting
+                      ? 'lector-sheet-exit'
+                      : 'lector-sheet-enter'
+                  }`
+                : `${isCompactLandscape ? 'max-w-[540px]' : 'max-w-[440px]'} rounded-2xl ${
+                    libraryPresence.isExiting
+                      ? 'lector-popover-exit'
+                      : 'lector-popover-enter'
+                  }`
             } border shadow-2xl overflow-hidden flex flex-col ${
               isSepia
                 ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'

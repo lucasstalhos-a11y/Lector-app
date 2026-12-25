@@ -486,14 +486,134 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
   backface-visibility: hidden;
 }
 
+/* Isolate reflow pages for locked 60/120fps live zoom wrapping on long PDFs */
+.lector-reflow-page {
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 640px;
+}
+
+@keyframes lector-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes lector-sheet-down {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 36px, 0);
+  }
+}
+
+@keyframes lector-sidebar-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+}
+
+@keyframes lector-sidebar-out-left {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0);
+  }
+}
+
+@keyframes lector-popover-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale3d(0.96, 0.96, 1);
+  }
+}
+
+@keyframes lector-mode-settle {
+  from {
+    opacity: 0.78;
+    transform: scale3d(0.992, 0.992, 1);
+  }
+  to {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+.lector-backdrop-exit {
+  animation: lector-backdrop-out 170ms var(--ease-exit) forwards;
+  pointer-events: none;
+}
+
+.lector-sheet-exit {
+  animation: lector-sheet-down 190ms var(--ease-exit) forwards;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+
+.lector-sidebar-exit {
+  animation: lector-sidebar-out 180ms var(--ease-exit) forwards;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+
+.lector-sidebar-exit-left {
+  animation: lector-sidebar-out-left 180ms var(--ease-exit) forwards;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+
+.lector-popover-exit {
+  animation: lector-popover-out 160ms var(--ease-exit) forwards;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+
+.lector-mode-settle {
+  animation: lector-mode-settle 200ms var(--ease-spring) backwards;
+  transform-origin: 50% 0%;
+}
+
+.lector-segment-thumb {
+  transition: transform 240ms var(--ease-spring), background-color 180ms ease, border-color 180ms ease;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-in.fade-in.zoom-in-95,
   .lector-backdrop-enter,
   .lector-popover-enter,
   .lector-toast-enter,
   .lector-sidebar-enter,
-  .lector-sheet-enter {
+  .lector-sheet-enter,
+  .lector-backdrop-exit,
+  .lector-sheet-exit,
+  .lector-sidebar-exit,
+  .lector-sidebar-exit-left,
+  .lector-popover-exit,
+  .lector-mode-settle {
     animation: none !important;
+  }
+
+  .lector-segment-thumb {
+    transition: none !important;
   }
 
   .lector-press,

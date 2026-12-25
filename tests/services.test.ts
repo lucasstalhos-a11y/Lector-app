@@ -39,6 +39,8 @@ import {
   pageHasExtractableText,
   resolveEffectivePageViewMode,
   computeAdaptiveReflowStyle,
+  buildReflowCssVars,
+  stepFluidZoom,
 } from '../src/services/zoomReflowPolicy.ts';
 
 test('TTS Citation Detection: identifies APA, IEEE, Harvard, MLA & Swedish legal citations while preserving non-citations', () => {
@@ -5051,6 +5053,92 @@ test('Zoom Reflow Policy: defaults phones to adaptive wrap, preserves desktop/ta
     assert.equal(tab.allowHorizontalOverflow, false);
   }
 });
+
+test('Fluid Zoom Reflow Helpers: emits exact CSS vars and steps monotonically at identical speed across 60Hz/120Hz', () => {
+  // 1. Edge-to-edge phone portrait emits 100% max-width CSS variable
+  const s25Style = computeAdaptiveReflowStyle({
+    device: 'phone',
+    isLandscape: false,
+    availableWidthPx: 412,
+    baseColumnWidthPx: 404,
+    baseFontPx: 16,
+    zoom: 100,
+  });
+  const s25Vars = buildReflowCssVars(s25Style);
+  assert.deepEqual(s25Vars, {
+    '--lector-reflow-font': `${s25Style.fontSizePx}px`,
+    '--lector-reflow-lh': `${s25Style.lineHeight}`,
+    '--lector-reflow-pad-x': `${s25Style.paddingInlinePx}px`,
+    '--lector-reflow-pad-y': `${s25Style.paddingBlockPx}px`,
+    '--lector-reflow-max-w': '100%',
+  });
+  assert.equal(s25Vars['--lector-reflow-font'], '16px');
+  assert.equal(s25Vars['--lector-reflow-max-w'], '100%');
+
+  // 2. Desktop emits explicit pixel max-width CSS variable
+  const deskVars = buildReflowCssVars(
+    computeAdaptiveReflowStyle({
+      device: 'desktop',
+      isLandscape: true,
+      availableWidthPx: 1392,
+      baseColumnWidthPx: 700,
+      baseFontPx: 16,
+      zoom: 100,
+    })
+  );
+  assert.equal(deskVars['--lector-reflow-max-w'], '700px');
+  assert.equal(deskVars['--lector-reflow-font'], '16px');
+
+  // 3. Frame-rate independence: two 8.333ms (120Hz) steps match one 16.667ms (60Hz) step
+  const hz60 = stepFluidZoom(100, 200, 16.667);
+  const hz120a = stepFluidZoom(100, 200, 8.3335);
+  const hz120b = stepFluidZoom(hz120a.nextZoom, 200, 8.3335);
+  assert.equal(hz60.settled, false);
+  assert.ok(
+    Math.abs(hz120b.nextZoom - hz60.nextZoom) < 0.1,
+    `Expected 120Hz (${hz120b.nextZoom}) to match 60Hz (${hz60.nextZoom})`
+  );
+
+  // 4. Monotonic convergence without overshoot (zoom in & zoom out)
+  let up = 100;
+  let upSettled = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepFluidZoom(up, 200, 16.667);
+    assert.ok(res.nextZoom >= up && res.nextZoom <= 200);
+    up = res.nextZoom;
+    if (res.settled) {
+      upSettled = true;
+      break;
+    }
+  }
+  assert.equal(upSettled, true);
+  assert.equal(up, 200);
+
+  let down = 200;
+  let downSettled = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepFluidZoom(down, 100, 16.667);
+    assert.ok(res.nextZoom <= down && res.nextZoom >= 100);
+    down = res.nextZoom;
+    if (res.settled) {
+      downSettled = true;
+      break;
+    }
+  }
+  assert.equal(downSettled, true);
+  assert.equal(down, 100);
+
+  // 5. Out-of-range targets are clamped and settled immediately when already at target
+  assert.deepEqual(stepFluidZoom(250, 999, 16.667), {
+    nextZoom: 250,
+    settled: true,
+  });
+  assert.deepEqual(stepFluidZoom(50, 10, 16.667), {
+    nextZoom: 50,
+    settled: true,
+  });
+});
+
 
 
 

@@ -163,3 +163,55 @@ export function computeAdaptiveReflowStyle(
     allowHorizontalOverflow: false,
   };
 }
+
+export interface ReflowCssVars {
+  '--lector-reflow-font': string;
+  '--lector-reflow-lh': string;
+  '--lector-reflow-pad-x': string;
+  '--lector-reflow-pad-y': string;
+  '--lector-reflow-max-w': string;
+}
+
+export function buildReflowCssVars(
+  style: AdaptiveReflowStyleResult
+): ReflowCssVars {
+  return {
+    '--lector-reflow-font': `${style.fontSizePx}px`,
+    '--lector-reflow-lh': `${style.lineHeight}`,
+    '--lector-reflow-pad-x': `${style.paddingInlinePx}px`,
+    '--lector-reflow-pad-y': `${style.paddingBlockPx}px`,
+    '--lector-reflow-max-w': style.isEdgeToEdge
+      ? '100%'
+      : `${style.maxWidthPx}px`,
+  };
+}
+
+/**
+ * Frame-rate-independent exponential smoothing step for fluid zoom text wrapping.
+ * Runs at identical physical speed on 60Hz desktop monitors and 120Hz LTPO phones.
+ */
+export function stepFluidZoom(
+  currentZoom: number,
+  targetZoom: number,
+  dtMs: number,
+  responsiveness: number = 16
+): { nextZoom: number; settled: boolean } {
+  const safeCurrent = Number.isFinite(currentZoom) ? currentZoom : targetZoom;
+  const safeTarget = clampZoom(targetZoom);
+  const diff = safeTarget - safeCurrent;
+
+  if (Math.abs(diff) <= 0.15) {
+    return { nextZoom: safeTarget, settled: true };
+  }
+
+  const dtSec = Math.max(0.001, Math.min(0.05, (Number.isFinite(dtMs) ? dtMs : 16.67) / 1000));
+  const safeResp = Math.max(1, Number.isFinite(responsiveness) ? responsiveness : 16);
+  const alpha = 1 - Math.exp(-safeResp * dtSec);
+  const nextZoom = safeCurrent + diff * alpha;
+
+  if (Math.abs(safeTarget - nextZoom) <= 0.15) {
+    return { nextZoom: safeTarget, settled: true };
+  }
+
+  return { nextZoom, settled: false };
+}

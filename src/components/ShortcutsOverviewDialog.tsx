@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import type { ReaderTheme } from '../types/study';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 interface ShortcutItem {
   keys: string[];
@@ -102,7 +103,8 @@ export const ShortcutsOverviewDialog: React.FC<ShortcutsOverviewDialogProps> = (
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  const presence = useAnimatedPresence(isOpen, 160);
+  if (!presence.shouldRender) return null;
 
   const isSepia = readerTheme === 'sepia';
 
@@ -111,21 +113,28 @@ export const ShortcutsOverviewDialog: React.FC<ShortcutsOverviewDialogProps> = (
       role="dialog"
       aria-modal="true"
       aria-label="Keyboard shortcuts overview"
+      data-presence={presence.isExiting ? 'exiting' : 'open'}
       style={{
         paddingTop: 'calc(var(--sat) + 1rem)',
         paddingBottom: 'calc(var(--sab) + 1rem)',
         paddingLeft: 'calc(var(--sal) + 1rem)',
         paddingRight: 'calc(var(--sar) + 1rem)',
       }}
-      className="fixed inset-0 z-[60] flex items-center justify-center pointer-events-auto"
+      className={`fixed inset-0 z-[60] flex items-center justify-center ${
+        presence.isExiting ? 'pointer-events-none' : 'pointer-events-auto'
+      }`}
     >
       <div
-        className="fixed inset-0 bg-neutral-900/45 lector-backdrop-enter cursor-pointer"
+        className={`fixed inset-0 bg-neutral-900/45 cursor-pointer ${
+          presence.isExiting ? 'lector-backdrop-exit' : 'lector-backdrop-enter'
+        }`}
         onClick={onClose}
       />
 
       <div
-        className={`relative z-10 w-full max-w-[460px] max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl backdrop-blur-xl border shadow-2xl overflow-hidden lector-popover-enter ${
+        className={`relative z-10 w-full max-w-[460px] max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl backdrop-blur-xl border shadow-2xl overflow-hidden ${
+          presence.isExiting ? 'lector-popover-exit' : 'lector-popover-enter'
+        } ${
           isSepia
             ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
             : 'bg-white/95 dark:bg-neutral-950/95 border-slate-200/90 dark:border-white/15 text-black dark:text-white'

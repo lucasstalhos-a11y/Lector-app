@@ -111,11 +111,14 @@ import {
 import type { DeviceType } from '../services/environmentDetector';
 import {
   PdfViewMode,
+  buildReflowCssVars,
   computeAdaptiveReflowStyle,
   pageHasExtractableText,
   resolveEffectivePageViewMode,
+  stepFluidZoom,
 } from '../services/zoomReflowPolicy';
 import { useEnvironment } from '../hooks/useEnvironment';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 function readSafeAreaInsetsPx(): {
   top: number;
@@ -1489,27 +1492,27 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
         style={
           isEdgeToEdgePhone
             ? {
-                fontSize: `${reflowStyle.fontSizePx}px`,
+                fontSize: `var(--lector-reflow-font, ${reflowStyle.fontSizePx}px)`,
                 width: '100%',
                 maxWidth: '100%',
-                paddingBlock: `${reflowStyle.paddingBlockPx}px`,
-                paddingInline: `${reflowStyle.paddingInlinePx}px`,
+                paddingBlock: `var(--lector-reflow-pad-y, ${reflowStyle.paddingBlockPx}px)`,
+                paddingInline: `var(--lector-reflow-pad-x, ${reflowStyle.paddingInlinePx}px)`,
               }
             : {
-                fontSize: `${reflowStyle.fontSizePx}px`,
+                fontSize: `var(--lector-reflow-font, ${reflowStyle.fontSizePx}px)`,
                 width: '100%',
-                maxWidth: `${reflowStyle.maxWidthPx}px`,
+                maxWidth: `var(--lector-reflow-max-w, ${reflowStyle.maxWidthPx}px)`,
                 minHeight: isPhoneViewport
                   ? undefined
                   : `${Math.round(720 * Math.min(1.4, zoomScale))}px`,
-                paddingBlock: `${reflowStyle.paddingBlockPx}px`,
-                paddingInline: `${reflowStyle.paddingInlinePx}px`,
+                paddingBlock: `var(--lector-reflow-pad-y, ${reflowStyle.paddingBlockPx}px)`,
+                paddingInline: `var(--lector-reflow-pad-x, ${reflowStyle.paddingInlinePx}px)`,
               }
         }
         className={
           isEdgeToEdgePhone
-            ? 'w-full border-0 shadow-none rounded-none bg-transparent flex flex-col transition-colors'
-            : `mx-auto rounded-md border shadow-md flex flex-col justify-between transition-colors ${paperThemeClasses}`
+            ? 'lector-reflow-page w-full border-0 shadow-none rounded-none bg-transparent flex flex-col transition-colors'
+            : `lector-reflow-page mx-auto rounded-md border shadow-md flex flex-col justify-between transition-colors ${paperThemeClasses}`
         }
       >
         <div>
@@ -1618,7 +1621,9 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
                   onTouchEnd={() =>
                     onTextMouseUp(page.pageNumber, para.id, para.text, 'touch')
                   }
-                  style={{ lineHeight: reflowStyle.lineHeight }}
+                  style={{
+                    lineHeight: `var(--lector-reflow-lh, ${reflowStyle.lineHeight})`,
+                  }}
                   className={`lector-reflow-paragraph ${
                     useLeftAlign ? 'text-left' : 'text-justify'
                   } transition-colors duration-150 ${
@@ -1880,6 +1885,44 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     effectiveAvailableWidth: 1024,
     hasAnyExactPage: false,
   });
+  const reflowLayoutParamsRef = useRef<{
+    device: DeviceType;
+    isLandscape: boolean;
+    availableWidthPx: number;
+    baseColumnWidthPx: number;
+    baseFontPx: number;
+  }>({
+    device: env.device,
+    isLandscape: env.isLandscape,
+    availableWidthPx: env.width,
+    baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
+    baseFontPx: env.layout.reflowFontBasePx,
+  });
+  const hasAnyRenderedExactPageRef = useRef<boolean>(false);
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+  const liveFluidAnchorRef = useRef<{
+    el: HTMLElement;
+    fracY: number;
+    clientY: number;
+  } | null>(null);
+  const fluidZoomRafRef = useRef<number | null>(null);
+  const fluidTargetZoomRef = useRef<number>(zoom);
+  const fluidLastFrameMsRef = useRef<number>(0);
+  const isFluidReflowAnimatingRef = useRef<boolean>(false);
+  const isFluidPinchGestureRef = useRef<boolean>(false);
+  const audioSettingsPresence = useAnimatedPresence(
+    isPhoneAudioBar && isAudioSettingsOpen && !isFocusDimmed,
+    190
+  );
+  const underlinePopoverPresence = useAnimatedPresence(
+    underlinePopover !== null,
+    150
+  );
+  const lastUnderlinePopoverRef = useRef(underlinePopover);
+  if (underlinePopover !== null) {
+    lastUnderlinePopoverRef.current = underlinePopover;
+  }
   const committedZoomRef = useRef<number>(zoom);
   const liveZoomTargetRef = useRef<number>(zoom);
   const displayedZoomRef = useRef<number>(zoom);
@@ -2006,6 +2049,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }),
     [currentDocument.pages, activePdfProxy, env.device, pdfViewMode]
   );
+
+  hasAnyRenderedExactPageRef.current = hasAnyRenderedExactPage;
 
   const isPhoneEdgeToEdgeReflow =
     env.isPhone && !env.isLandscape && !hasAnyRenderedExactPage;
@@ -2887,18 +2932,301 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
   const prevPdfViewModeRef = useRef<PdfViewMode>(pdfViewMode);
 
-  // Synchronously swap GPU preview transform -> true React zoom layout in ONE paint frame
-  // while keeping the exact paragraph/word under the mouse cursor or fingers pixel-pinned.
+  const applyFluidReflowZoomDom = useCallback((targetZoom: number) => {
+    const colEl = pageColumnRef.current;
+    if (!colEl) return;
+    const params = reflowLayoutParamsRef.current;
+    const style = computeAdaptiveReflowStyle({
+      device: params.device,
+      isLandscape: params.isLandscape,
+      availableWidthPx: params.availableWidthPx,
+      baseColumnWidthPx: params.baseColumnWidthPx,
+      baseFontPx: params.baseFontPx,
+      zoom: targetZoom,
+    });
+    const vars = buildReflowCssVars(style);
+    colEl.style.setProperty('--lector-reflow-font', vars['--lector-reflow-font']);
+    colEl.style.setProperty('--lector-reflow-lh', vars['--lector-reflow-lh']);
+    colEl.style.setProperty('--lector-reflow-pad-x', vars['--lector-reflow-pad-x']);
+    colEl.style.setProperty('--lector-reflow-pad-y', vars['--lector-reflow-pad-y']);
+    colEl.style.setProperty('--lector-reflow-max-w', vars['--lector-reflow-max-w']);
+  }, []);
+
+  const captureLiveFluidAnchor = useCallback((clientX: number, clientY: number) => {
+    if (typeof document !== 'undefined' && typeof document.elementFromPoint === 'function') {
+      const hit = document.elementFromPoint(clientX, clientY);
+      if (hit instanceof HTMLElement) {
+        const wordEl = hit.closest('[data-para-id][data-word-idx]');
+        if (wordEl instanceof HTMLElement) {
+          const rect = wordEl.getBoundingClientRect();
+          if (rect.height > 0) {
+            return {
+              el: wordEl,
+              fracY: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+              clientY,
+            };
+          }
+        }
+      }
+    }
+
+    let bestEl: HTMLElement | null = null;
+    let bestRect: DOMRect | null = null;
+    let bestDist = Infinity;
+    for (const el of Object.values(paragraphRefs.current)) {
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      const dist =
+        clientY >= rect.top && clientY <= rect.bottom
+          ? 0
+          : Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestEl = el;
+        bestRect = rect;
+        if (dist === 0) break;
+      }
+    }
+    if (bestEl && bestRect && bestDist <= 220) {
+      return {
+        el: bestEl,
+        fracY: Math.max(0, Math.min(1, (clientY - bestRect.top) / bestRect.height)),
+        clientY,
+      };
+    }
+
+    for (const el of Object.values(pageRefs.current)) {
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        return {
+          el,
+          fracY: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+          clientY,
+        };
+      }
+    }
+    return null;
+  }, []);
+
+  const pinLiveFluidAnchor = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const anchor = liveFluidAnchorRef.current;
+    if (!container || !anchor || !anchor.el.isConnected) return;
+    const rect = anchor.el.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const deltaY = rect.top + anchor.fracY * rect.height - anchor.clientY;
+    if (Math.abs(deltaY) > 0.25) {
+      container.scrollTop += deltaY;
+    }
+  }, []);
+
+  const showZoomHudNow = useCallback((targetZoom: number) => {
+    if (zoomHudHideTimerRef.current !== null) {
+      clearTimeout(zoomHudHideTimerRef.current);
+      zoomHudHideTimerRef.current = null;
+    }
+    const hud = zoomHudRef.current;
+    if (hud) {
+      hud.textContent = `${snapZoomLevel(targetZoom)}%`;
+      hud.style.opacity = '1';
+      hud.style.transform = 'translate3d(-50%, 0, 0) scale3d(1, 1, 1)';
+    }
+  }, []);
+
+  const scheduleZoomHudFade = useCallback(() => {
+    if (zoomHudHideTimerRef.current !== null) {
+      clearTimeout(zoomHudHideTimerRef.current);
+    }
+    zoomHudHideTimerRef.current = setTimeout(() => {
+      zoomHudHideTimerRef.current = null;
+      const hud = zoomHudRef.current;
+      if (hud) {
+        hud.style.opacity = '0';
+        hud.style.transform = 'translate3d(-50%, 0, 0) scale3d(0.95, 0.95, 1)';
+      }
+    }, 520);
+  }, []);
+
+  const stopFluidZoomLoop = useCallback(() => {
+    if (fluidZoomRafRef.current !== null) {
+      cancelAnimationFrame(fluidZoomRafRef.current);
+      fluidZoomRafRef.current = null;
+    }
+    isFluidReflowAnimatingRef.current = false;
+  }, []);
+
+  const runFluidZoomToTarget = useCallback(
+    (
+      targetZoom: number,
+      responsiveness: number,
+      keepAliveWhilePinching: boolean,
+      onSettled?: (finalZoom: number) => void
+    ) => {
+      fluidTargetZoomRef.current = clampZoom(targetZoom);
+      isFluidReflowAnimatingRef.current = true;
+      if (fluidZoomRafRef.current !== null) {
+        return;
+      }
+      fluidLastFrameMsRef.current = performance.now();
+
+      const step = (now: number) => {
+        fluidZoomRafRef.current = null;
+        const dtMs = Math.max(1, now - fluidLastFrameMsRef.current);
+        fluidLastFrameMsRef.current = now;
+
+        const target = fluidTargetZoomRef.current;
+        const current = displayedZoomRef.current;
+        const { nextZoom, settled } = stepFluidZoom(
+          current,
+          target,
+          dtMs,
+          responsiveness
+        );
+
+        displayedZoomRef.current = nextZoom;
+        liveZoomTargetRef.current = target;
+        applyFluidReflowZoomDom(nextZoom);
+        pinLiveFluidAnchor();
+
+        if (zoomHudRef.current) {
+          zoomHudRef.current.textContent = `${snapZoomLevel(nextZoom)}%`;
+        }
+
+        if (!settled || (keepAliveWhilePinching && isFluidPinchGestureRef.current)) {
+          fluidZoomRafRef.current = requestAnimationFrame(step);
+          return;
+        }
+
+        isFluidReflowAnimatingRef.current = false;
+        liveFluidAnchorRef.current = null;
+        scheduleZoomHudFade();
+        onSettled?.(nextZoom);
+      };
+
+      fluidZoomRafRef.current = requestAnimationFrame(step);
+    },
+    [applyFluidReflowZoomDom, pinLiveFluidAnchor, scheduleZoomHudFade]
+  );
+
+  // Stop any running fluid zoom rAF loop on unmount
+  useEffect(() => {
+    return () => {
+      stopFluidZoomLoop();
+    };
+  }, [stopFluidZoomLoop]);
+
+  // Synchronously handle zoom commits and Wrap ↔ Original PDF transitions.
+  // In Reflow mode, button/slider/keyboard zoom glides seamlessly via CSS custom properties
+  // at 60/120fps with live word/paragraph anchor pinning and zero frame-0 flash.
   useLayoutEffect(() => {
     committedZoomRef.current = zoom;
     const viewModeChanged = prevPdfViewModeRef.current !== pdfViewMode;
     prevPdfViewModeRef.current = pdfViewMode;
 
     const contentEl = zoomContentRef.current;
+    const colEl = pageColumnRef.current;
     const container = scrollContainerRef.current;
     const anchor = pendingZoomAnchorRef.current;
     pendingZoomAnchorRef.current = null;
 
+    if (viewModeChanged) {
+      stopFluidZoomLoop();
+      isFluidPinchGestureRef.current = false;
+      liveFluidAnchorRef.current = null;
+      displayedZoomRef.current = zoom;
+      liveZoomTargetRef.current = zoom;
+      fluidTargetZoomRef.current = zoom;
+      if (contentEl) {
+        contentEl.style.transform = '';
+        contentEl.style.transformOrigin = '';
+        contentEl.style.willChange = '';
+      }
+      if (!hasAnyRenderedExactPageRef.current) {
+        applyFluidReflowZoomDom(zoom);
+      }
+      if (colEl) {
+        colEl.classList.remove('lector-mode-settle');
+        void colEl.offsetWidth;
+        colEl.classList.add('lector-mode-settle');
+      }
+      if (anchor && container) {
+        const anchorEl =
+          (anchor.paragraphId ? paragraphRefs.current[anchor.paragraphId] : null) ??
+          pageRefs.current[anchor.pageNumber];
+        if (anchorEl) {
+          const newRect = anchorEl.getBoundingClientRect();
+          const deltaY = newRect.top + anchor.fracY * newRect.height - anchor.clientY;
+          if (Math.abs(deltaY) > 0.5) {
+            container.scrollTop += deltaY;
+          }
+        }
+      } else if (container) {
+        const saved = readingAnchorRef.current;
+        const targetEl = pageRefs.current[saved.pageNumber];
+        if (targetEl) {
+          const targetTop =
+            targetEl.offsetTop + saved.fraction * targetEl.offsetHeight;
+          container.scrollTop = Math.max(0, targetTop - 16);
+        }
+      }
+      return;
+    }
+
+    // Fluid zoom path for Reflow / Wrap mode (buttons, slider, Reset, Ctrl +/-/0)
+    if (
+      !hasAnyRenderedExactPageRef.current &&
+      !isFluidPinchGestureRef.current &&
+      !isWheelZoomingRef.current
+    ) {
+      if (contentEl) {
+        contentEl.style.transform = '';
+        contentEl.style.transformOrigin = '';
+        contentEl.style.willChange = '';
+      }
+      if (Math.abs(displayedZoomRef.current - zoom) > 0.2) {
+        const prefersReduced =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        if (!isFluidReflowAnimatingRef.current && container) {
+          const rect = container.getBoundingClientRect();
+          liveFluidAnchorRef.current = captureLiveFluidAnchor(
+            rect.left + rect.width / 2,
+            rect.top + Math.min(rect.height * 0.34, 260)
+          );
+        }
+
+        if (prefersReduced) {
+          stopFluidZoomLoop();
+          displayedZoomRef.current = zoom;
+          liveZoomTargetRef.current = zoom;
+          fluidTargetZoomRef.current = zoom;
+          applyFluidReflowZoomDom(zoom);
+          pinLiveFluidAnchor();
+          liveFluidAnchorRef.current = null;
+          return;
+        }
+
+        // Guarantee zero frame-0 flash before the fluid rAF interpolation starts
+        applyFluidReflowZoomDom(displayedZoomRef.current);
+        showZoomHudNow(zoom);
+        runFluidZoomToTarget(zoom, 15, false);
+        return;
+      }
+
+      // Already converged (e.g. settled from pinch or Ctrl+Wheel commit)
+      displayedZoomRef.current = zoom;
+      liveZoomTargetRef.current = zoom;
+      fluidTargetZoomRef.current = zoom;
+      applyFluidReflowZoomDom(zoom);
+      return;
+    }
+
+    // Exact PDF canvas mode path
     if (!isWheelZoomingRef.current) {
       liveZoomTargetRef.current = zoom;
       displayedZoomRef.current = zoom;
@@ -2909,7 +3237,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
     } else if (contentEl) {
       const ratio = displayedZoomRef.current / Math.max(1, zoom);
-      contentEl.style.transform = `scale(${ratio.toFixed(4)})`;
+      contentEl.style.transform = `scale3d(${ratio.toFixed(4)}, ${ratio.toFixed(4)}, 1)`;
     }
 
     if (anchor && container) {
@@ -2929,20 +3257,21 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           container.scrollLeft += deltaX;
         }
       }
-    } else if (viewModeChanged && container) {
-      const saved = readingAnchorRef.current;
-      const targetEl = pageRefs.current[saved.pageNumber];
-      if (targetEl) {
-        const targetTop =
-          targetEl.offsetTop + saved.fraction * targetEl.offsetHeight;
-        container.scrollTop = Math.max(0, targetTop - 16);
-      }
     }
-  }, [zoom, pdfViewMode]);
+  }, [
+    zoom,
+    pdfViewMode,
+    applyFluidReflowZoomDom,
+    captureLiveFluidAnchor,
+    pinLiveFluidAnchor,
+    runFluidZoomToTarget,
+    showZoomHudNow,
+    stopFluidZoomLoop,
+  ]);
 
-  // Silky 60fps GPU-composited Ctrl + Scroll Wheel (and trackpad pinch) zoom:
-  // Avoids React re-renders, DOM layout reflows, and PDF.js redraws while scrolling,
-  // then commits cleanly once zooming settles.
+  // Unified 60/120fps pinch & Ctrl+Wheel zoom:
+  // - In Reflow/Wrap mode: live fluid CSS-variable text wrapping right under fingers/cursor!
+  // - In Exact PDF mode: GPU scale3d preview with crisp settle commit so canvas never flickers.
   useEffect(() => {
     if (!onZoomChange) return;
 
@@ -2955,21 +3284,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
     };
 
-    const scheduleHudFadeOut = () => {
-      if (zoomHudHideTimerRef.current !== null) {
-        clearTimeout(zoomHudHideTimerRef.current);
-      }
-      zoomHudHideTimerRef.current = setTimeout(() => {
-        zoomHudHideTimerRef.current = null;
-        const hud = zoomHudRef.current;
-        if (hud) {
-          hud.style.opacity = '0';
-          hud.style.transform = 'translate3d(-50%, 0, 0) scale3d(0.95, 0.95, 1)';
-        }
-      }, 520);
-    };
-
-    const commitLiveWheelZoom = () => {
+    const commitLiveExactWheelZoom = () => {
       if (zoomAnimRafRef.current !== null) {
         cancelAnimationFrame(zoomAnimRafRef.current);
         zoomAnimRafRef.current = null;
@@ -2979,10 +3294,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const finalZoom = snapZoomLevel(liveZoomTargetRef.current);
       displayedZoomRef.current = finalZoom;
 
-      // Snap visual preview to exact finalZoom immediately before measuring anchor rects
       if (contentEl && isWheelZoomingRef.current) {
         const ratio = finalZoom / Math.max(1, committedZoomRef.current);
-        contentEl.style.transform = `scale(${ratio.toFixed(4)})`;
+        contentEl.style.transform = `scale3d(${ratio.toFixed(4)}, ${ratio.toFixed(4)}, 1)`;
       }
 
       const origin = zoomOriginRef.current;
@@ -3000,7 +3314,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       if (zoomHudRef.current) {
         zoomHudRef.current.textContent = `${finalZoom}%`;
       }
-      scheduleHudFadeOut();
+      scheduleZoomHudFade();
 
       if (finalZoom === committedZoomRef.current) {
         pendingZoomAnchorRef.current = null;
@@ -3011,7 +3325,23 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       onZoomChange(finalZoom);
     };
 
-    const runZoomFrame = () => {
+    const commitLiveFluidWheelZoom = () => {
+      const finalZoom = snapZoomLevel(fluidTargetZoomRef.current);
+      isWheelZoomingRef.current = false;
+      stopFluidZoomLoop();
+      runFluidZoomToTarget(finalZoom, 18, false, (settledZoom) => {
+        const rounded = snapZoomLevel(settledZoom);
+        displayedZoomRef.current = rounded;
+        fluidTargetZoomRef.current = rounded;
+        liveZoomTargetRef.current = rounded;
+        applyFluidReflowZoomDom(rounded);
+        if (rounded !== committedZoomRef.current) {
+          onZoomChangeRef.current?.(rounded);
+        }
+      });
+    };
+
+    const runExactZoomFrame = () => {
       zoomAnimRafRef.current = null;
       const contentEl = zoomContentRef.current;
       if (!isWheelZoomingRef.current || !contentEl) return;
@@ -3028,14 +3358,14 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
       const ratio =
         displayedZoomRef.current / Math.max(1, committedZoomRef.current);
-      contentEl.style.transform = `scale(${ratio.toFixed(4)})`;
+      contentEl.style.transform = `scale3d(${ratio.toFixed(4)}, ${ratio.toFixed(4)}, 1)`;
 
       if (zoomHudRef.current) {
         zoomHudRef.current.textContent = `${snapZoomLevel(displayedZoomRef.current)}%`;
       }
 
       if (Math.abs(target - displayedZoomRef.current) >= 0.12) {
-        zoomAnimRafRef.current = requestAnimationFrame(runZoomFrame);
+        zoomAnimRafRef.current = requestAnimationFrame(runExactZoomFrame);
       }
     };
 
@@ -3053,17 +3383,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         const containerRect = container?.getBoundingClientRect() ?? null;
         const colRect = pageColumnRef.current?.getBoundingClientRect() ?? rect;
         const metrics = zoomLayoutMetricsRef.current;
-        const currentlyOverflowsX = Boolean(
-          container && container.scrollWidth > container.clientWidth + 2
-        );
         const willOverflowX =
           metrics.hasAnyExactPage &&
           nextTarget > 100 &&
           metrics.fitColumnBaseWidth * (nextTarget / 100) >
             metrics.effectiveAvailableWidth;
 
-        // Lock horizontal transform origin to page center whenever horizontal scrolling
-        // is inactive (or returning to centered fit), preventing any sideways snap on commit.
         const lockedCenterX = !willOverflowX;
         const centeredOriginX = colRect.left + colRect.width / 2 - rect.left;
         const clampedCursorOriginX = Math.max(
@@ -3090,28 +3415,38 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
     };
 
-    const showZoomHud = (targetZoom: number) => {
-      if (zoomHudHideTimerRef.current !== null) {
-        clearTimeout(zoomHudHideTimerRef.current);
-        zoomHudHideTimerRef.current = null;
-      }
-      const hud = zoomHudRef.current;
-      if (hud) {
-        hud.textContent = `${snapZoomLevel(targetZoom)}%`;
-        hud.style.opacity = '1';
-        hud.style.transform = 'translate3d(-50%, 0, 0) scale3d(1, 1, 1)';
-      }
-    };
-
     const handleCtrlWheelZoom = (e: WheelEvent) => {
       if (!e.ctrlKey || disableGlobalShortcuts) return;
 
-      // Always prevent native browser zoom while zooming the document
       e.preventDefault();
       e.stopPropagation();
 
       lastManualWheelMsRef.current = Date.now();
       cancelFollowCamera();
+
+      if (!hasAnyRenderedExactPageRef.current) {
+        const nextTarget = computeWheelZoomTarget(
+          liveZoomTargetRef.current,
+          e.deltaY,
+          e.deltaMode
+        );
+        liveZoomTargetRef.current = nextTarget;
+        if (!isWheelZoomingRef.current) {
+          isWheelZoomingRef.current = true;
+          liveFluidAnchorRef.current = captureLiveFluidAnchor(e.clientX, e.clientY);
+        }
+        showZoomHudNow(nextTarget);
+        runFluidZoomToTarget(nextTarget, 22, false);
+
+        if (zoomCommitTimerRef.current !== null) {
+          clearTimeout(zoomCommitTimerRef.current);
+        }
+        zoomCommitTimerRef.current = setTimeout(() => {
+          zoomCommitTimerRef.current = null;
+          commitLiveFluidWheelZoom();
+        }, 150);
+        return;
+      }
 
       const nextTarget = computeWheelZoomTarget(
         liveZoomTargetRef.current,
@@ -3121,10 +3456,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       liveZoomTargetRef.current = nextTarget;
 
       beginGpuZoomAtPoint(e.clientX, e.clientY, nextTarget);
-      showZoomHud(nextTarget);
+      showZoomHudNow(nextTarget);
 
       if (zoomAnimRafRef.current === null) {
-        zoomAnimRafRef.current = requestAnimationFrame(runZoomFrame);
+        zoomAnimRafRef.current = requestAnimationFrame(runExactZoomFrame);
       }
 
       if (zoomCommitTimerRef.current !== null) {
@@ -3132,11 +3467,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
       zoomCommitTimerRef.current = setTimeout(() => {
         zoomCommitTimerRef.current = null;
-        commitLiveWheelZoom();
+        commitLiveExactWheelZoom();
       }, 145);
     };
 
     let isPinchActive = false;
+    let isFluidPinchMode = false;
     let pinchStartDist = 0;
     let pinchStartZoom = committedZoomRef.current;
     let pinchOriginInitialized = false;
@@ -3175,15 +3511,25 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         t1.clientY
       );
       isPinchActive = true;
+      isFluidPinchMode = !hasAnyRenderedExactPageRef.current;
       pinchStartDist = dist;
-      pinchStartZoom = isWheelZoomingRef.current
-        ? displayedZoomRef.current
-        : committedZoomRef.current;
+      pinchStartZoom =
+        isWheelZoomingRef.current || isFluidReflowAnimatingRef.current
+          ? displayedZoomRef.current
+          : committedZoomRef.current;
       pinchOriginInitialized = false;
       pinchStartMid = mid;
       liveZoomTargetRef.current = pinchStartZoom;
+      fluidTargetZoomRef.current = pinchStartZoom;
 
-      showZoomHud(pinchStartZoom);
+      if (isFluidPinchMode) {
+        isFluidPinchGestureRef.current = true;
+        liveFluidAnchorRef.current = captureLiveFluidAnchor(mid.x, mid.y);
+        clearZoomTransformStyles();
+        runFluidZoomToTarget(pinchStartZoom, 26, true);
+      }
+
+      showZoomHudNow(pinchStartZoom);
     };
 
     const handleTouchMove = (e: TouchEvent) => {
@@ -3204,6 +3550,16 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         pinchStartDist,
         dist
       );
+
+      if (isFluidPinchMode) {
+        liveZoomTargetRef.current = nextTarget;
+        fluidTargetZoomRef.current = nextTarget;
+        if (zoomHudRef.current) {
+          zoomHudRef.current.textContent = `${snapZoomLevel(nextTarget)}%`;
+        }
+        return;
+      }
+
       if (!pinchOriginInitialized) {
         beginGpuZoomAtPoint(pinchStartMid.x, pinchStartMid.y, nextTarget);
         pinchOriginInitialized = true;
@@ -3214,7 +3570,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const contentEl = zoomContentRef.current;
       if (contentEl) {
         const ratio = nextTarget / Math.max(1, committedZoomRef.current);
-        contentEl.style.transform = `scale(${ratio.toFixed(4)})`;
+        contentEl.style.transform = `scale3d(${ratio.toFixed(4)}, ${ratio.toFixed(4)}, 1)`;
       }
       if (zoomHudRef.current) {
         zoomHudRef.current.textContent = `${snapZoomLevel(nextTarget)}%`;
@@ -3225,7 +3581,26 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       if (!isPinchActive || e.touches.length >= 2) return;
       isPinchActive = false;
       lastPinchEndMsRef.current = Date.now();
-      commitLiveWheelZoom();
+
+      if (isFluidPinchMode) {
+        isFluidPinchMode = false;
+        isFluidPinchGestureRef.current = false;
+        const snappedTarget = snapZoomLevel(fluidTargetZoomRef.current);
+        stopFluidZoomLoop();
+        runFluidZoomToTarget(snappedTarget, 18, false, (settledZoom) => {
+          const finalZoom = snapZoomLevel(settledZoom);
+          displayedZoomRef.current = finalZoom;
+          liveZoomTargetRef.current = finalZoom;
+          fluidTargetZoomRef.current = finalZoom;
+          applyFluidReflowZoomDom(finalZoom);
+          if (finalZoom !== committedZoomRef.current) {
+            onZoomChangeRef.current?.(finalZoom);
+          }
+        });
+        return;
+      }
+
+      commitLiveExactWheelZoom();
     };
 
     const handleGestureStart = (e: Event) => {
@@ -3263,6 +3638,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         container.removeEventListener('gesturestart', handleGestureStart);
       }
       isPinchActive = false;
+      isFluidPinchMode = false;
+      isFluidPinchGestureRef.current = false;
       if (zoomAnimRafRef.current !== null) {
         cancelAnimationFrame(zoomAnimRafRef.current);
         zoomAnimRafRef.current = null;
@@ -3285,6 +3662,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     disableGlobalShortcuts,
     cancelFollowCamera,
     captureReadingAnchorAtPoint,
+    captureLiveFluidAnchor,
+    applyFluidReflowZoomDom,
+    runFluidZoomToTarget,
+    stopFluidZoomLoop,
+    showZoomHudNow,
+    scheduleZoomHudFade,
     currentDocument.id,
   ]);
 
@@ -5130,6 +5513,23 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     effectiveAvailableWidth,
     hasAnyExactPage,
   };
+  reflowLayoutParamsRef.current = {
+    device: env.device,
+    isLandscape: env.isLandscape,
+    availableWidthPx: effectiveAvailableWidth,
+    baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
+    baseFontPx: env.layout.reflowFontBasePx,
+  };
+  const initialReflowCssVars = buildReflowCssVars(
+    computeAdaptiveReflowStyle({
+      device: env.device,
+      isLandscape: env.isLandscape,
+      availableWidthPx: effectiveAvailableWidth,
+      baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
+      baseFontPx: env.layout.reflowFontBasePx,
+      zoom: displayedZoomRef.current,
+    })
+  );
   const activeColumnWidthForSidebar = hasAnyExactPage
     ? scaledPageColumnWidth
     : computeAdaptiveReflowStyle({
@@ -5336,7 +5736,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             style={
               allowHorizontalZoomPan
                 ? { width: `${scaledPageColumnWidth}px` }
-                : { maxWidth: '100%' }
+                : ({
+                    maxWidth: '100%',
+                    ...initialReflowCssVars,
+                  } as React.CSSProperties)
             }
             className={`${
               allowHorizontalZoomPan ? 'shrink-0 mx-0' : 'w-full min-w-0 mx-auto'
@@ -5463,7 +5866,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       />
 
       {/* Anchored Underline & Comment Popover */}
-      {underlinePopover && (() => {
+      {underlinePopoverPresence.shouldRender &&
+        lastUnderlinePopoverRef.current &&
+        ((underlinePopover) => {
         const vw = typeof window !== 'undefined' ? window.innerWidth : env.width;
         const vh = typeof window !== 'undefined' ? window.innerHeight : env.height;
         const vvHeight =
@@ -5515,9 +5920,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
         return (
           <div
-            ref={underlinePopoverRef}
+            ref={underlinePopoverPresence.isExiting ? undefined : underlinePopoverRef}
             role="dialog"
             aria-label="Underline actions and comment"
+            data-presence={underlinePopoverPresence.isExiting ? 'exiting' : 'open'}
             style={{
               left: `${bounds.left}px`,
               top: `${bounds.top}px`,
@@ -5526,13 +5932,17 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                 ? 'translate3d(0, -100%, 0)'
                 : 'translate3d(0, 0, 0)',
             }}
-            className="fixed z-50"
+            className={`fixed z-50 ${underlinePopoverPresence.isExiting ? 'pointer-events-none' : ''}`}
           >
             <div
               style={{
                 maxHeight: `${bounds.maxHeight}px`,
               }}
-              className={`lector-popover-enter overflow-y-auto overscroll-contain rounded-xl border shadow-2xl p-2.5 text-xs ${
+              className={`${
+                underlinePopoverPresence.isExiting
+                  ? 'lector-popover-exit'
+                  : 'lector-popover-enter'
+              } overflow-y-auto overscroll-contain rounded-xl border shadow-2xl p-2.5 text-xs ${
                 readerTheme === 'sepia'
                   ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
                   : 'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
@@ -5849,14 +6259,15 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             </div>
           </div>
         );
-      })()}
+      })(underlinePopover ?? lastUnderlinePopoverRef.current)}
 
       {/* Phone & Compact-Landscape Audio Settings Popover (Speed, Citation Skip, Language & Narrator) */}
-      {isPhoneAudioBar && isAudioSettingsOpen && !isFocusDimmed && (
+      {audioSettingsPresence.shouldRender && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Audio speed and voice settings"
+          data-presence={audioSettingsPresence.isExiting ? 'exiting' : 'open'}
           style={
             env.isPhone && !isCompactLandscape
               ? {
@@ -5869,10 +6280,14 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   paddingTop: 'calc(var(--sat) + 0.75rem)',
                 }
           }
-          className="fixed inset-0 z-50 flex items-end justify-center pointer-events-auto"
+          className={`fixed inset-0 z-50 flex items-end justify-center ${
+            audioSettingsPresence.isExiting ? 'pointer-events-none' : 'pointer-events-auto'
+          }`}
         >
           <div
-            className="fixed inset-0 bg-neutral-900/35 cursor-pointer lector-backdrop-enter"
+            className={`fixed inset-0 bg-neutral-900/35 cursor-pointer ${
+              audioSettingsPresence.isExiting ? 'lector-backdrop-exit' : 'lector-backdrop-enter'
+            }`}
             onClick={() => setIsAudioSettingsOpen(false)}
           />
           <div
@@ -5892,7 +6307,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
               env.isPhone && !isCompactLandscape
                 ? 'max-w-none rounded-t-[24px] rounded-b-none px-4 pt-3.5'
                 : `${isCompactLandscape ? 'max-w-[520px]' : 'max-w-[380px]'} rounded-2xl p-3.5`
-            } liquid-glass-bar text-xs text-black dark:text-white space-y-3 lector-sheet-enter`}
+            } liquid-glass-bar text-xs text-black dark:text-white space-y-3 ${
+              audioSettingsPresence.isExiting ? 'lector-sheet-exit' : 'lector-sheet-enter'
+            }`}
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-900/10 dark:border-white/12">
               <div className="flex items-center gap-2 min-w-0">

@@ -3,6 +3,7 @@ import { Check, Copy, Download, Share2, X } from 'lucide-react';
 import type { ReaderTheme } from '../types/study';
 import { triggerDirectFileDownload } from '../services/localExport';
 import { useEnvironment } from '../hooks/useEnvironment';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 export interface ExportFallbackPayload {
   title: string;
@@ -27,6 +28,11 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
 }) => {
   const env = useEnvironment();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const presence = useAnimatedPresence(payload !== null, 160);
+  const lastPayloadRef = useRef<ExportFallbackPayload | null>(payload);
+  if (payload !== null) {
+    lastPayloadRef.current = payload;
+  }
 
   useEffect(() => {
     if (!payload) return;
@@ -41,7 +47,8 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [payload, onClose]);
 
-  if (!payload) return null;
+  const activePayload = payload ?? lastPayloadRef.current;
+  if (!presence.shouldRender || !activePayload) return null;
 
   const isSepia = readerTheme === 'sepia';
   const touchBtnH = env.layout.isTouchFriendly ? 'min-h-[40px]' : '';
@@ -54,7 +61,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
       typeof navigator.clipboard.writeText === 'function'
     ) {
       try {
-        await navigator.clipboard.writeText(payload.content);
+        await navigator.clipboard.writeText(activePayload.content);
         copied = true;
       } catch {
         copied = false;
@@ -80,28 +87,33 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
 
   const handleTryDownload = () => {
     triggerDirectFileDownload(
-      payload.filename,
-      payload.content,
-      payload.mimeType
+      activePayload.filename,
+      activePayload.content,
+      activePayload.mimeType
     );
-    onShowToast(`Downloading ${payload.filename}…`);
+    onShowToast(`Downloading ${activePayload.filename}…`);
   };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={payload.title}
+      aria-label={activePayload.title}
+      data-presence={presence.isExiting ? 'exiting' : 'open'}
       style={{
         paddingTop: 'calc(var(--sat) + 1rem)',
         paddingBottom: 'calc(var(--sab) + 1rem)',
         paddingLeft: 'calc(var(--sal) + 1rem)',
         paddingRight: 'calc(var(--sar) + 1rem)',
       }}
-      className="fixed inset-0 z-[65] flex items-center justify-center pointer-events-auto"
+      className={`fixed inset-0 z-[65] flex items-center justify-center ${
+        presence.isExiting ? 'pointer-events-none' : 'pointer-events-auto'
+      }`}
     >
       <div
-        className="fixed inset-0 bg-neutral-900/50 lector-backdrop-enter cursor-pointer"
+        className={`fixed inset-0 bg-neutral-900/50 cursor-pointer ${
+          presence.isExiting ? 'lector-backdrop-exit' : 'lector-backdrop-enter'
+        }`}
         onClick={onClose}
       />
 
@@ -110,7 +122,9 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
           maxHeight:
             'calc(100dvh - var(--sat) - var(--sab) - var(--env-kb-inset, 0px) - 2rem)',
         }}
-        className={`relative z-10 w-full max-w-lg flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans lector-popover-enter ${
+        className={`relative z-10 w-full max-w-lg flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans ${
+          presence.isExiting ? 'lector-popover-exit' : 'lector-popover-enter'
+        } ${
           isSepia
             ? 'bg-[#FDF9F0] border-[#E4D5B7] text-[#2F2418]'
             : 'bg-white dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 text-black dark:text-white'
@@ -128,7 +142,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
             <Share2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
             <div className="min-w-0">
               <h2 className="font-display text-sm font-bold tracking-tight truncate">
-                {payload.title}
+                {activePayload.title}
               </h2>
               <p
                 className={`text-[11px] font-mono truncate ${
@@ -137,7 +151,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
                     : 'text-neutral-500 dark:text-neutral-400'
                 }`}
               >
-                {payload.filename}
+                {activePayload.filename}
               </p>
             </div>
           </div>
@@ -166,18 +180,18 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
           <div
             role="status"
             className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs border ${
-              payload.copiedToClipboard
+              activePayload.copiedToClipboard
                 ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-800 dark:text-emerald-300'
                 : 'bg-amber-500/10 border-amber-500/25 text-amber-900 dark:text-amber-300'
             }`}
           >
-            {payload.copiedToClipboard ? (
+            {activePayload.copiedToClipboard ? (
               <Check className="w-4 h-4 shrink-0 mt-0.5" />
             ) : (
               <Share2 className="w-4 h-4 shrink-0 mt-0.5" />
             )}
             <span>
-              {payload.copiedToClipboard
+              {activePayload.copiedToClipboard
                 ? 'Copied to clipboard — you can also select or download below'
                 : "Share isn't available in this WebView — copy or download below"}
             </span>
@@ -186,7 +200,7 @@ export const ExportFallbackModal: React.FC<ExportFallbackModalProps> = ({
           <textarea
             ref={textareaRef}
             readOnly
-            value={payload.content}
+            value={activePayload.content}
             aria-label="Exported content"
             onFocus={(e) => {
               if (!env.layout.isTouchFriendly) {

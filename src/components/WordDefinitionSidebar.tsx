@@ -16,6 +16,7 @@ import {
   resolveWordExplanation,
 } from '../services/wordLookup';
 import { useEnvironment } from '../hooks/useEnvironment';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { shouldDismissSheetSwipe } from '../services/mobileReaderUtils';
 
 export interface WordDefinitionTarget {
@@ -482,9 +483,16 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [target, onClose]);
 
-  if (!target) return null;
+  const presence = useAnimatedPresence(target !== null, isHoverPreview ? 130 : 190);
+  const lastTargetRef = useRef<WordDefinitionTarget | null>(target);
+  if (target !== null) {
+    lastTargetRef.current = target;
+  }
 
-  const cleanWord = cleanWordToken(target.word) || target.word;
+  const activeTarget = target ?? lastTargetRef.current;
+  if (!presence.shouldRender || !activeTarget) return null;
+
+  const cleanWord = cleanWordToken(activeTarget.word) || activeTarget.word;
   const displayLang = explanation?.language || activeLang;
   const { lemma: fallbackLemma, partOfSpeech: fallbackPos } = guessLemmaAndPos(
     cleanWord,
@@ -574,12 +582,20 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       : 16;
 
   const asidePositionClass = shouldDockInline
-    ? 'static z-auto w-[370px] 2xl:w-[410px] shrink-0 sticky self-start rounded-xl shadow-lg lector-sidebar-enter'
+    ? `static z-auto w-[370px] 2xl:w-[410px] shrink-0 sticky self-start rounded-xl shadow-lg ${
+        presence.isExiting ? 'lector-sidebar-exit' : 'lector-sidebar-enter'
+      }`
     : isCompactLandscape
-      ? 'fixed z-[55] w-[360px] max-w-[60vw] rounded-2xl shadow-2xl lector-sidebar-enter'
+      ? `fixed z-[55] w-[360px] max-w-[60vw] rounded-2xl shadow-2xl ${
+          presence.isExiting ? 'lector-sidebar-exit' : 'lector-sidebar-enter'
+        }`
       : isPhoneBottomSheet
-        ? 'fixed inset-x-0 bottom-0 z-[55] rounded-t-[24px] rounded-b-none shadow-2xl lector-sheet-enter'
-        : 'fixed z-[55] w-[370px] 2xl:w-[410px] max-w-[calc(100vw-2rem)] rounded-xl shadow-lg lector-sidebar-enter';
+        ? `fixed inset-x-0 bottom-0 z-[55] rounded-t-[24px] rounded-b-none shadow-2xl ${
+            presence.isExiting ? 'lector-sheet-exit' : 'lector-sheet-enter'
+          }`
+        : `fixed z-[55] w-[370px] 2xl:w-[410px] max-w-[calc(100vw-2rem)] rounded-xl shadow-lg ${
+            presence.isExiting ? 'lector-sidebar-exit' : 'lector-sidebar-enter'
+          }`;
 
   const asideInlineStyle: React.CSSProperties = shouldDockInline
     ? {
@@ -647,15 +663,18 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
         <div
           aria-hidden="true"
           onClick={onClose}
-          className="fixed inset-0 z-[54] bg-neutral-900/30 lector-backdrop-enter cursor-pointer"
+          className={`fixed inset-0 z-[54] bg-neutral-900/30 cursor-pointer ${
+            presence.isExiting ? 'lector-backdrop-exit' : 'lector-backdrop-enter'
+          }`}
         />
       )}
       <aside
         aria-label={labels.asideAria}
         data-hover-preview={isHoverPreview ? 'true' : undefined}
+        data-presence={presence.isExiting ? 'exiting' : 'open'}
         style={asideInlineStyle}
         className={`${asidePositionClass} ${sidebarThemeClass} ${
-          isHoverPreview ? 'pointer-events-none select-none' : ''
+          isHoverPreview || presence.isExiting ? 'pointer-events-none select-none' : ''
         } flex flex-col border overflow-hidden font-sans`}
       >
         {/* Top swipe drag handle on phone bottom sheet */}
@@ -777,7 +796,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
                       type="button"
                       aria-pressed={displayLang === opt.code}
                       aria-label={opt.aria}
-                      onClick={() => void loadExplanation(target, opt.code)}
+                      onClick={() => void loadExplanation(activeTarget, opt.code)}
                       className={`lector-press ${
                         env.layout.isTouchFriendly
                           ? 'px-2.5 min-h-[34px] inline-flex items-center justify-center'
@@ -954,7 +973,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onPlayFromWord(target.paragraphId, target.wordIdx)
+                      onPlayFromWord(activeTarget.paragraphId, activeTarget.wordIdx)
                     }
                     className={`lector-press w-full inline-flex items-center justify-center gap-2 px-3.5 ${
                       env.layout.isTouchFriendly ? 'min-h-[44px]' : 'py-2'
