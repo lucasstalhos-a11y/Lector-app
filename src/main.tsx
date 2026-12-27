@@ -7,6 +7,7 @@ import {
   isNativeMobileShell,
   isDesktopAppShell,
 } from './services/androidNative.ts';
+import { ensureNativeTitleSuppressorInstalled } from './services/nativeTitleSuppressor.ts';
 import './index.css';
 
 declare global {
@@ -35,6 +36,10 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     });
     window.__lectorApplyPwaUpdate = () => updateSW(true);
   }
+}
+
+if (isNativeMobileShell()) {
+  ensureNativeTitleSuppressorInstalled();
 }
 
 createRoot(document.getElementById('root')!).render(

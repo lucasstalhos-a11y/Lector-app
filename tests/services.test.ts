@@ -75,6 +75,12 @@ import {
   createBootSplashController,
 } from '../src/services/bootSplash.ts';
 import { resolveWordExplanation } from '../src/services/wordLookup.ts';
+import {
+  convertElementTitle,
+  stripTitlesInSubtree,
+  installNativeTitleSuppressor,
+  type TitleMutationRecordLike,
+} from '../src/services/nativeTitleSuppressor.ts';
 
 const TEST_FIXTURE_DOCUMENTS: StudyDocument[] = [
   {
@@ -5859,6 +5865,198 @@ test('v1.23 Native Hover Bridge: coordinate conversion, real-vs-native de-dupe, 
     false
   );
 });
+
+test('v1.24 Native Title Suppressor: converts title to aria-label or data-lector-title and observes dynamic additions and updates', () => {
+  interface FakeElement {
+    nodeType: number;
+    attrs: Map<string, string>;
+    children: FakeElement[];
+    getAttribute(name: string): string | null;
+    setAttribute(name: string, value: string): void;
+    removeAttribute(name: string): void;
+    querySelectorAll(selectors: string): FakeElement[];
+  }
+
+  const createFakeElement = (
+    initialAttrs: Record<string, string> = {},
+    children: FakeElement[] = []
+  ): FakeElement => {
+    const attrs = new Map<string, string>(Object.entries(initialAttrs));
+    const el: FakeElement = {
+      nodeType: 1,
+      attrs,
+      children,
+      getAttribute(name: string) {
+        return attrs.has(name) ? attrs.get(name)! : null;
+      },
+      setAttribute(name: string, value: string) {
+        attrs.set(name, value);
+      },
+      removeAttribute(name: string) {
+        attrs.delete(name);
+      },
+      querySelectorAll(selectors: string) {
+        if (selectors !== '[title]') return [];
+        const matches: FakeElement[] = [];
+        const visit = (node: FakeElement) => {
+          for (const child of node.children) {
+            if (child.attrs.has('title')) {
+              matches.push(child);
+            }
+            visit(child);
+          }
+        };
+        visit(el);
+        return matches;
+      },
+    };
+    return el;
+  };
+
+  const observerState: {
+    callback: ((mutations: TitleMutationRecordLike[]) => void) | null;
+    target: unknown;
+    options: {
+      subtree: boolean;
+      childList: boolean;
+      attributes: boolean;
+      attributeFilter: string[];
+    } | null;
+    disconnected: boolean;
+  } = {
+    callback: null,
+    target: null,
+    options: null,
+    disconnected: false,
+  };
+
+  class FakeMutationObserver {
+    constructor(cb: (mutations: TitleMutationRecordLike[]) => void) {
+      observerState.callback = cb;
+    }
+    observe(
+      target: unknown,
+      options: {
+        subtree: boolean;
+        childList: boolean;
+        attributes: boolean;
+        attributeFilter: string[];
+      }
+    ) {
+      observerState.target = target;
+      observerState.options = options;
+    }
+    disconnect() {
+      observerState.disconnected = true;
+      observerState.callback = null;
+    }
+  }
+
+  // Initial DOM elements
+  const noAriaEl = createFakeElement({
+    title: '  Playback speed (1x)  ',
+  });
+  const withAriaEl = createFakeElement({
+    title: 'Comment: verify citation',
+    'aria-label': 'View or edit underline comment',
+  });
+  const emptyTitleEl = createFakeElement({
+    title: '   ',
+  });
+  const root = createFakeElement({}, [noAriaEl, withAriaEl, emptyTitleEl]);
+
+  const uninstall = installNativeTitleSuppressor({
+    root,
+    MutationObserverCtor: FakeMutationObserver,
+  });
+
+  // 1. Element with a title and no aria-label promotes title -> aria-label
+  assert.equal(noAriaEl.getAttribute('title'), null);
+  assert.equal(noAriaEl.getAttribute('aria-label'), 'Playback speed (1x)');
+  assert.equal(noAriaEl.getAttribute('data-lector-title'), null);
+
+  // 2. Element with an existing aria-label preserves it and moves title -> data-lector-title
+  assert.equal(withAriaEl.getAttribute('title'), null);
+  assert.equal(withAriaEl.getAttribute('aria-label'), 'View or edit underline comment');
+  assert.equal(withAriaEl.getAttribute('data-lector-title'), 'Comment: verify citation');
+
+  // 5. Empty / whitespace-only title is removed without polluting aria-label or data-lector-title
+  assert.equal(emptyTitleEl.getAttribute('title'), null);
+  assert.equal(emptyTitleEl.getAttribute('aria-label'), null);
+  assert.equal(emptyTitleEl.getAttribute('data-lector-title'), null);
+
+  // Observer configured properly
+  assert.equal(observerState.target, root);
+  assert.deepEqual(observerState.options, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['title'],
+  });
+  const emitMutations = observerState.callback;
+  assert.ok(emitMutations);
+
+  // 3. Elements added later (both direct added node and nested descendant inside a container)
+  const lateDirectEl = createFakeElement({ title: 'Click to jump and read from "Hello"' });
+  const lateNestedWithAria = createFakeElement({
+    title: 'Hover hint',
+    'aria-label': 'Original accessible name',
+  });
+  const lateNestedWithoutAria = createFakeElement({
+    title: 'Late nested control',
+  });
+  const lateContainer = createFakeElement({}, [lateNestedWithAria, lateNestedWithoutAria]);
+  root.children.push(lateDirectEl, lateContainer);
+
+  emitMutations([
+    {
+      type: 'childList',
+      addedNodes: [lateDirectEl, lateContainer, { nodeType: 3 }],
+    },
+  ]);
+
+  assert.equal(lateDirectEl.getAttribute('title'), null);
+  assert.equal(lateDirectEl.getAttribute('aria-label'), 'Click to jump and read from "Hello"');
+  assert.equal(lateDirectEl.getAttribute('data-lector-title'), null);
+
+  assert.equal(lateNestedWithAria.getAttribute('title'), null);
+  assert.equal(lateNestedWithAria.getAttribute('aria-label'), 'Original accessible name');
+  assert.equal(lateNestedWithAria.getAttribute('data-lector-title'), 'Hover hint');
+
+  assert.equal(lateNestedWithoutAria.getAttribute('title'), null);
+  assert.equal(lateNestedWithoutAria.getAttribute('aria-label'), 'Late nested control');
+  assert.equal(lateNestedWithoutAria.getAttribute('data-lector-title'), null);
+
+  // 4. Dynamic title attribute updates on existing elements
+  noAriaEl.setAttribute('title', 'Playback speed (1.5x)');
+  withAriaEl.setAttribute('title', 'Comment: updated note');
+  emitMutations([
+    { type: 'attributes', target: noAriaEl },
+    { type: 'attributes', target: withAriaEl },
+  ]);
+
+  assert.equal(noAriaEl.getAttribute('title'), null);
+  assert.equal(noAriaEl.getAttribute('aria-label'), 'Playback speed (1.5x)');
+  assert.equal(noAriaEl.getAttribute('data-lector-title'), null);
+
+  assert.equal(withAriaEl.getAttribute('title'), null);
+  assert.equal(withAriaEl.getAttribute('aria-label'), 'View or edit underline comment');
+  assert.equal(withAriaEl.getAttribute('data-lector-title'), 'Comment: updated note');
+
+  // Verify direct helpers return expected counts/booleans
+  assert.equal(convertElementTitle(noAriaEl), false);
+  const directHelperChild = createFakeElement({ title: 'Direct sweep' });
+  const directHelperRoot = createFakeElement({ title: 'Root title' }, [directHelperChild]);
+  assert.equal(stripTitlesInSubtree(directHelperRoot), 2);
+  assert.equal(directHelperRoot.getAttribute('aria-label'), 'Root title');
+  assert.equal(directHelperChild.getAttribute('aria-label'), 'Direct sweep');
+
+  // 6. Cleanup disconnects observer
+  uninstall();
+  assert.equal(observerState.disconnected, true);
+  assert.equal(observerState.callback, null);
+});
+
 
 
 
