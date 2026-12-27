@@ -10,7 +10,10 @@ import {
   SupportedWordLang,
 } from '../services/wordLexicon';
 import { resolveApiUrl } from '../services/apiClient';
-import { isNativeMobileShell } from '../services/androidNative';
+import {
+  isDesktopAppShell,
+  isNativeMobileShell,
+} from '../services/androidNative';
 import {
   isGenericWordMeaning,
   resolveWordExplanation,
@@ -27,6 +30,12 @@ export interface WordDefinitionTarget {
   sentenceContext: string;
 }
 
+export interface ResolvedWordPayload {
+  target: WordDefinitionTarget;
+  explanation: RichWordExplanation;
+  isHoverPreview: boolean;
+}
+
 interface WordDefinitionSidebarProps {
   target: WordDefinitionTarget | null;
   documentTitle: string;
@@ -37,6 +46,7 @@ interface WordDefinitionSidebarProps {
   isHoverPreview?: boolean;
   onClose: () => void;
   onPlayFromWord: (paragraphId: string, wordIdx: number) => void;
+  onWordResolved?: (payload: ResolvedWordPayload) => void;
 }
 
 // Lokal klient-cache i minnet + localStorage med LRU-gräns (max 300 ord) för 0 ms svarstid helt lokalt
@@ -125,6 +135,47 @@ export function cleanWordToken(rawWord: string): string {
     .trim();
 }
 
+function desktopProxyFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const urlStr = typeof input === 'string' ? input : input.toString();
+  const proxyUrl = resolveApiUrl(
+    `/api/dict-proxy?url=${encodeURIComponent(urlStr)}`
+  );
+  return fetch(proxyUrl, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: init?.signal,
+  });
+}
+
+function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
  * Hämtar Google-verifierad definition från API:et med kontextuell caching och deduplicering.
  */
@@ -143,10 +194,13 @@ async function fetchVerifiedWordExplanation(
   const cached = clientWordCache.get(key);
   if (cached) return { explanation: cached };
 
-  // Om ett identiskt anrop redan pågår (t.ex. startat via hover-prefetch), återanvänd det!
+  // Reuse an already in-flight hover prefetch promise even when the caller passes an AbortSignal
+  // so hovering/clicking opens immediately without launching duplicate requests.
   const existingPromise = inFlightRequests.get(key);
-  if (existingPromise && !signal) {
-    return existingPromise;
+  if (existingPromise) {
+    return raceWithAbortSignal(existingPromise, signal).catch(() => ({
+      explanation: null,
+    }));
   }
 
   const requestPromise = (async (): Promise<FetchedWordResult> => {
@@ -181,46 +235,87 @@ async function fetchVerifiedWordExplanation(
         };
       }
 
-      // Standard web browser / PWA: keep using Express /api/word-explain
-      const res = await fetch(resolveApiUrl('/api/word-explain'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          word: cleanWord,
-          sentenceContext,
-          documentTitle,
-          preferredLanguage: lang,
-          docLang: docLangHint,
-          isPrefetch,
-        }),
-        signal,
-      });
+      // Standard web browser / PWA / Electron: try Express /api/word-explain first
+      let serverFailedMessage: string | undefined;
+      try {
+        const res = await fetch(resolveApiUrl('/api/word-explain'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            word: cleanWord,
+            sentenceContext,
+            documentTitle,
+            preferredLanguage: lang,
+            docLang: docLangHint,
+            isPrefetch,
+          }),
+          signal,
+        });
 
-      if (!res.ok) {
-        return {
-          explanation: null,
-          errorMessage: 'Definition lookup failed — showing basic info.',
-        };
-      }
-      const data = (await res.json()) as RichWordExplanation;
-      if (data && data.meaning) {
-        const generic = isGenericWordMeaning(data.meaning);
-        if (!isPrefetch || !generic) {
-          const finalLang = data.language || lang;
-          const finalKey = getCacheKey(cleanWord, finalLang, sentenceContext);
-          setClientWordCache(finalKey, data);
-          setClientWordCache(key, data);
+        if (res.ok) {
+          const rawText = await res.text();
+          const data = rawText ? (JSON.parse(rawText) as RichWordExplanation) : null;
+          if (data && data.meaning) {
+            const generic = isGenericWordMeaning(data.meaning);
+            if (!isPrefetch || !generic) {
+              const finalLang = data.language || lang;
+              const finalKey = getCacheKey(cleanWord, finalLang, sentenceContext);
+              setClientWordCache(finalKey, data);
+              setClientWordCache(key, data);
+            }
+            return {
+              explanation: data,
+              errorMessage: generic
+                ? 'No full dictionary entry found — showing basic info.'
+                : undefined,
+            };
+          }
+          serverFailedMessage = 'Definition lookup failed — showing basic info.';
+        } else {
+          serverFailedMessage = 'Definition lookup failed — showing basic info.';
         }
-        return {
-          explanation: data,
-          errorMessage: generic
-            ? 'No full dictionary entry found — showing basic info.'
-            : undefined,
-        };
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        serverFailedMessage =
+          'Could not reach dictionary — showing basic offline info.';
       }
+
+      // Electron desktop fallback: if Render's /api/word-explain is sleeping or returned an error,
+      // resolve directly through the local lector:// /api/dict-proxy allowlist endpoint.
+      if (isDesktopAppShell() && !signal?.aborted) {
+        const fallbackResult = await resolveWordExplanation(
+          {
+            word: cleanWord,
+            sentenceContext,
+            preferredLanguage: lang,
+            docLang: docLangHint,
+          },
+          { signal, fetchImpl: desktopProxyFetch }
+        );
+        if (fallbackResult) {
+          const data = fallbackResult.explanation;
+          if (
+            fallbackResult.source === 'curated' ||
+            fallbackResult.source === 'live'
+          ) {
+            const finalLang = data.language || lang;
+            const finalKey = getCacheKey(cleanWord, finalLang, sentenceContext);
+            setClientWordCache(finalKey, data);
+            setClientWordCache(key, data);
+          }
+          return {
+            explanation: data,
+            errorMessage: fallbackResult.lookupError,
+          };
+        }
+      }
+
       return {
         explanation: null,
-        errorMessage: 'Definition lookup failed — showing basic info.',
+        errorMessage:
+          serverFailedMessage || 'Definition lookup failed — showing basic info.',
       };
     } catch {
       return {
@@ -311,6 +406,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   isHoverPreview = false,
   onClose,
   onPlayFromWord,
+  onWordResolved,
 }) => {
   const env = useEnvironment();
   const shouldDockInline = isHoverPreview
@@ -336,6 +432,27 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
   const [sheetDragY, setSheetDragY] = useState<number>(0);
   const sheetSwipeRef = useRef<{ startY: number; startTime: number } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const onWordResolvedRef = useRef(onWordResolved);
+  onWordResolvedRef.current = onWordResolved;
+  const isHoverPreviewRef = useRef(isHoverPreview);
+  isHoverPreviewRef.current = isHoverPreview;
+  const lastEmittedWordKeyRef = useRef<string | null>(null);
+
+  const emitResolvedWord = (
+    resolvedTarget: WordDefinitionTarget,
+    resolvedExplanation: RichWordExplanation
+  ) => {
+    const cb = onWordResolvedRef.current;
+    if (!cb || !resolvedExplanation.meaning) return;
+    const dedupeKey = `${resolvedTarget.paragraphId}::${resolvedTarget.wordIdx}::${resolvedTarget.word.toLowerCase()}::${resolvedExplanation.language}::${resolvedExplanation.meaning}`;
+    if (lastEmittedWordKeyRef.current === dedupeKey) return;
+    lastEmittedWordKeyRef.current = dedupeKey;
+    cb({
+      target: resolvedTarget,
+      explanation: resolvedExplanation,
+      isHoverPreview: isHoverPreviewRef.current,
+    });
+  };
 
   useEffect(() => {
     setSheetDragY(0);
@@ -383,6 +500,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       setExplanation(instantVerified);
       setActiveLang(instantVerified.language);
       setIsLoading(false);
+      emitResolvedWord(currentTarget, instantVerified);
       return;
     }
 
@@ -397,6 +515,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
     if (cached) {
       setExplanation(cached);
       setIsLoading(false);
+      emitResolvedWord(currentTarget, cached);
       return;
     }
 
@@ -411,6 +530,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       setActiveLang(offlineFallback.language);
       setLookupNotice('Offline — showing basic word info.');
       setIsLoading(false);
+      emitResolvedWord(currentTarget, offlineFallback);
       return;
     }
 
@@ -437,6 +557,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
       setExplanation(fetched.explanation);
       setActiveLang(fetched.explanation.language || detected);
       setLookupNotice(fetched.errorMessage || null);
+      emitResolvedWord(currentTarget, fetched.explanation);
     } else {
       // Fallback till morfologisk/kontextuell basanalys vid offline/nätverksfel så sidopanelen aldrig fastnar i evig skeleton-laddning
       const fallback = buildInstantRichWordExplanation(
@@ -450,6 +571,7 @@ export const WordDefinitionSidebar: React.FC<WordDefinitionSidebarProps> = ({
         fetched.errorMessage ||
           'Could not fetch definition — showing basic offline info.'
       );
+      emitResolvedWord(currentTarget, fallback);
     }
     setIsLoading(false);
   };

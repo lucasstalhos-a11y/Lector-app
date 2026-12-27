@@ -1,4 +1,8 @@
-import type { HighlightAnnotation, StudyDocument } from '../types/study';
+import type {
+  HighlightAnnotation,
+  SavedWordEntry,
+  StudyDocument,
+} from '../types/study';
 import type { WorkspaceBundle } from './db';
 
 export interface ExportTextResult {
@@ -21,6 +25,7 @@ function isAbortError(err: unknown): boolean {
 function inferDefaultExtFromMime(mimeType: string): string {
   const lower = mimeType.toLowerCase();
   if (lower.includes('json')) return '.json';
+  if (lower.includes('csv')) return '.csv';
   if (lower.includes('markdown')) return '.md';
   return '.txt';
 }
@@ -211,4 +216,96 @@ export function buildStudyNotesMarkdown(
 export function downloadMarkdownFile(filename: string, content: string): void {
   const finalName = sanitizeExportFilename(filename, '.md', 'study-notes');
   triggerDirectFileDownload(finalName, content, 'text/markdown;charset=utf-8');
+}
+
+function escapeCsvCell(raw: string): string {
+  const str = String(raw ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (/[",\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Formats a document's collected encyclopedia words into RFC-4180 CSV.
+ */
+export function buildVocabularyCsv(
+  doc: StudyDocument,
+  words: SavedWordEntry[]
+): string {
+  const docWords = words
+    .filter((w) => w.documentId === doc.id)
+    .slice()
+    .sort((a, b) => {
+      if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+      return a.word.localeCompare(b.word);
+    });
+
+  const rows: string[] = [
+    ['Word', 'Language', 'Part of Speech', 'Translation', 'Definition', 'Page', 'Context'].join(','),
+  ];
+
+  for (const entry of docWords) {
+    rows.push(
+      [
+        escapeCsvCell(entry.word),
+        escapeCsvCell(entry.language),
+        escapeCsvCell(entry.partOfSpeech ?? ''),
+        escapeCsvCell(entry.translationEquivalent ?? ''),
+        escapeCsvCell(entry.meaning),
+        String(entry.pageNumber),
+        escapeCsvCell(entry.sentenceContext ?? ''),
+      ].join(',')
+    );
+  }
+
+  return `${rows.join('\n')}\n`;
+}
+
+/**
+ * Formats a document's collected encyclopedia words into clean Markdown.
+ */
+export function buildVocabularyMarkdown(
+  doc: StudyDocument,
+  words: SavedWordEntry[]
+): string {
+  const docWords = words
+    .filter((w) => w.documentId === doc.id)
+    .slice()
+    .sort((a, b) => {
+      if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+      return a.word.localeCompare(b.word);
+    });
+
+  const exportedDate = new Date().toISOString().slice(0, 10);
+  const lines: string[] = [
+    `# ${doc.title} - Vocabulary`,
+    '',
+    `- **Words:** ${docWords.length}`,
+    `- **Exported:** ${exportedDate}`,
+    '',
+  ];
+
+  if (docWords.length === 0) {
+    lines.push('No words saved for this document yet.');
+    lines.push('');
+    return lines.join('\n');
+  }
+
+  for (const entry of docWords) {
+    const meta: string[] = [`p. ${entry.pageNumber}`];
+    if (entry.partOfSpeech) meta.push(entry.partOfSpeech);
+    if (
+      entry.translationEquivalent &&
+      entry.translationEquivalent.toLowerCase() !== entry.word.toLowerCase()
+    ) {
+      meta.push(`tr: ${entry.translationEquivalent}`);
+    }
+    lines.push(`## ${entry.word} (${meta.join(' · ')})`);
+    lines.push('');
+    lines.push(entry.meaning);
+    lines.push('');
+  }
+
+  return lines.join('\n');
 }

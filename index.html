@@ -28,6 +28,21 @@
             root.style.backgroundColor = '#FFFFFF';
             if (meta) meta.setAttribute('content', '#FFFFFF');
           }
+          var bootDisabled = localStorage.getItem('lector_boot_animation') === '0';
+          var reducedMotion =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          root.dataset.bootMode = bootDisabled
+            ? 'minimal'
+            : reducedMotion
+              ? 'reduced'
+              : 'full';
+          window.__lectorBootMeta = {
+            startedAt: Date.now(),
+            enabled: !bootDisabled,
+            reducedMotion: reducedMotion,
+            skippedEarly: false,
+          };
         } catch (_err) {}
       })();
     </script>
@@ -188,64 +203,278 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background-color: #ffffff;
+        background: radial-gradient(circle at 50% 44%, #f8fbff 0%, #eef4fb 55%, #e6eef8 100%);
         color: #0f172a;
         font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+        cursor: pointer;
+        user-select: none;
+        -webkit-user-select: none;
+        overflow: hidden;
         opacity: 1;
         transform: scale3d(1, 1, 1);
         transition:
-          opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
-          transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+          opacity 320ms cubic-bezier(0.22, 1, 0.36, 1),
+          transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
         will-change: opacity, transform;
       }
       html[data-theme="dark"] #lector-boot-splash {
-        background-color: #000000;
+        background: radial-gradient(circle at 50% 44%, #0f172a 0%, #050811 55%, #000000 100%);
         color: #f8fafc;
       }
       html[data-theme="sepia"] #lector-boot-splash {
-        background-color: #f4eedc;
+        background: radial-gradient(circle at 50% 44%, #faf5e8 0%, #f4eedc 58%, #eadfc6 100%);
         color: #2f2418;
+      }
+      #lector-boot-splash.lector-boot-splash--fast-exit {
+        transition:
+          opacity 160ms ease-out,
+          transform 160ms ease-out;
       }
       #lector-boot-splash.lector-boot-splash--exit {
         opacity: 0;
-        transform: scale3d(1.015, 1.015, 1);
+        transform: scale3d(1.03, 1.03, 1);
         pointer-events: none;
       }
-      .lector-boot-card {
+      .lector-boot-ambient {
+        position: absolute;
+        width: 420px;
+        height: 420px;
+        border-radius: 9999px;
+        background: radial-gradient(circle, rgba(2, 132, 199, 0.2) 0%, rgba(253, 224, 71, 0.1) 42%, transparent 72%);
+        opacity: 0;
+        transform: scale3d(0.6, 0.6, 1);
+        animation: lector-ambient-bloom 2.2s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+        pointer-events: none;
+        will-change: transform, opacity;
+      }
+      html[data-theme="dark"] .lector-boot-ambient {
+        background: radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, rgba(250, 204, 21, 0.08) 45%, transparent 72%);
+      }
+      html[data-theme="sepia"] .lector-boot-ambient {
+        background: radial-gradient(circle, rgba(140, 109, 70, 0.18) 0%, rgba(234, 179, 8, 0.14) 45%, transparent 72%);
+      }
+      .lector-boot-stage {
+        position: relative;
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 14px;
-        animation: lector-boot-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+        gap: 20px;
+        padding: 24px;
       }
-      .lector-boot-mark {
-        width: 48px;
-        height: 48px;
-        border-radius: 14px;
-        background: linear-gradient(135deg, #0f172a 0%, #0c4a6e 55%, #0284c7 100%);
+      .lector-boot-emblem-wrap {
+        position: relative;
+        width: 104px;
+        height: 104px;
         display: flex;
         align-items: center;
         justify-content: center;
-        box-shadow: 0 10px 26px -10px rgba(2, 132, 199, 0.45);
+      }
+      .lector-boot-page {
+        position: absolute;
+        width: 68px;
+        height: 82px;
+        border-radius: 14px;
+        background: #ffffff;
+        border: 1px solid rgba(15, 23, 42, 0.12);
+        box-shadow: 0 12px 28px -12px rgba(15, 23, 42, 0.25);
+        transform-origin: 50% 88%;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      html[data-theme="dark"] .lector-boot-page {
+        background: #141a26;
+        border-color: rgba(255, 255, 255, 0.14);
+        box-shadow: 0 14px 32px -12px rgba(0, 0, 0, 0.7);
+      }
+      html[data-theme="sepia"] .lector-boot-page {
+        background: #fdf9f0;
+        border-color: rgba(140, 109, 70, 0.26);
+        box-shadow: 0 12px 28px -12px rgba(66, 52, 37, 0.25);
+      }
+      .lector-boot-page--left {
+        animation: lector-page-fan-left 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.18s forwards;
+      }
+      .lector-boot-page--right {
+        animation: lector-page-fan-right 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.24s forwards;
+      }
+      .lector-boot-mark {
+        position: relative;
+        z-index: 2;
+        width: 78px;
+        height: 78px;
+        border-radius: 22px;
+        background: linear-gradient(135deg, #0f172a 0%, #0c4a6e 56%, #0284c7 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        box-shadow:
+          0 20px 44px -14px rgba(2, 132, 199, 0.5),
+          inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        opacity: 0;
+        transform: translate3d(0, 14px, 0) scale3d(0.76, 0.76, 1);
+        animation: lector-mark-assemble 0.72s cubic-bezier(0.16, 1, 0.3, 1) 0.05s forwards;
+        will-change: transform, opacity;
       }
       html[data-theme="dark"] .lector-boot-mark {
-        box-shadow: 0 10px 28px -8px rgba(56, 189, 248, 0.28);
+        box-shadow:
+          0 20px 48px -12px rgba(56, 189, 248, 0.38),
+          inset 0 1px 0 rgba(255, 255, 255, 0.26);
       }
-      .lector-boot-hl {
-        animation: lector-boot-pulse 1.3s ease-in-out infinite;
+      .lector-boot-sheen {
+        position: absolute;
+        inset: -20%;
+        width: 60%;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          rgba(255, 255, 255, 0.42) 50%,
+          transparent 100%
+        );
+        transform: translate3d(-190%, 0, 0) rotate(22deg);
+        animation: lector-sheen-sweep 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.92s forwards;
+        pointer-events: none;
+        will-change: transform;
+      }
+      .lector-boot-sheet {
+        position: relative;
+        z-index: 1;
+        width: 44px;
+        height: 50px;
+        border-radius: 9px;
+        background: #ffffff;
+        padding: 10px 8px;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        transform: translate3d(0, 8px, 0) scale3d(0.92, 0.92, 1);
+        opacity: 0;
+        animation: lector-sheet-pop 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.28s forwards;
+        will-change: transform, opacity;
+      }
+      .lector-boot-line {
+        display: block;
+        height: 3px;
+        border-radius: 999px;
+        background: #334155;
+        transform-origin: left center;
+        transform: scaleX(0);
+        opacity: 0.45;
+        will-change: transform, opacity;
+      }
+      .lector-boot-line--1 {
+        width: 72%;
+        background: #0f172a;
+        opacity: 0.85;
+        animation: lector-line-draw 0.36s cubic-bezier(0.22, 1, 0.36, 1) 0.46s forwards;
+      }
+      .lector-boot-line--2 {
+        width: 100%;
+        animation: lector-line-draw 0.36s cubic-bezier(0.22, 1, 0.36, 1) 0.56s forwards;
+      }
+      .lector-boot-line--hl {
+        position: relative;
+        width: 96%;
+        height: 8px;
+        border-radius: 3px;
+        background: transparent;
+        transform: none;
+        opacity: 1;
+        display: flex;
+        align-items: center;
+      }
+      .lector-boot-line--hl-fill {
+        position: absolute;
+        inset: 0;
+        border-radius: 3px;
+        background: #fde047;
+        transform-origin: left center;
+        transform: scaleX(0);
+        animation: lector-hl-sweep 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.72s forwards;
+        will-change: transform;
+      }
+      .lector-boot-line--hl-ink {
+        position: relative;
+        z-index: 1;
+        width: 76%;
+        height: 3px;
+        margin-left: 2px;
+        border-radius: 999px;
+        background: #09090b;
+        opacity: 0.86;
+        transform-origin: left center;
+        transform: scaleX(0);
+        animation: lector-line-draw 0.38s cubic-bezier(0.22, 1, 0.36, 1) 0.78s forwards;
+      }
+      .lector-boot-line--4 {
+        width: 82%;
+        animation: lector-line-draw 0.36s cubic-bezier(0.22, 1, 0.36, 1) 0.88s forwards;
+      }
+      .lector-boot-wordmark-wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
       }
       .lector-boot-title {
-        font-size: 16px;
+        position: relative;
+        display: inline-block;
+        font-size: 32px;
         font-weight: 700;
-        letter-spacing: -0.02em;
-        line-height: 1;
+        letter-spacing: -0.035em;
+        line-height: 1.05;
+        padding: 0 6px;
+        opacity: 0;
+        transform: translate3d(0, 12px, 0);
+        animation: lector-word-rise 0.62s cubic-bezier(0.22, 1, 0.36, 1) 0.68s forwards;
+        will-change: transform, opacity;
+      }
+      .lector-boot-title-hl {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 2px;
+        height: 10px;
+        border-radius: 4px;
+        background: rgba(253, 224, 71, 0.72);
+        z-index: -1;
+        transform-origin: left center;
+        transform: scaleX(0);
+        animation: lector-hl-sweep 0.65s cubic-bezier(0.22, 1, 0.36, 1) 1.08s forwards;
+        will-change: transform;
+      }
+      html[data-theme="dark"] .lector-boot-title-hl {
+        background: rgba(250, 204, 21, 0.35);
+      }
+      html[data-theme="sepia"] .lector-boot-title-hl {
+        background: rgba(234, 179, 8, 0.48);
+      }
+      .lector-boot-subtitle {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        opacity: 0;
+        transform: translate3d(0, 6px, 0);
+        color: rgba(15, 23, 42, 0.56);
+        animation: lector-sub-fade 0.55s cubic-bezier(0.22, 1, 0.36, 1) 1.24s forwards;
+        will-change: transform, opacity;
+      }
+      html[data-theme="dark"] .lector-boot-subtitle {
+        color: rgba(248, 250, 252, 0.58);
+      }
+      html[data-theme="sepia"] .lector-boot-subtitle {
+        color: rgba(47, 36, 24, 0.6);
       }
       .lector-boot-track {
-        width: 88px;
+        width: 132px;
         height: 3px;
         border-radius: 9999px;
         background-color: rgba(15, 23, 42, 0.1);
         overflow: hidden;
+        opacity: 0;
+        animation: lector-fade-in 0.35s ease 0.55s forwards;
       }
       html[data-theme="dark"] .lector-boot-track {
         background-color: rgba(255, 255, 255, 0.14);
@@ -254,58 +483,161 @@
         background-color: rgba(94, 71, 45, 0.16);
       }
       .lector-boot-bar {
-        width: 42%;
+        width: 100%;
         height: 100%;
         border-radius: 9999px;
-        background-color: #0284c7;
-        transform: translate3d(-100%, 0, 0);
-        animation: lector-boot-slide 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        background: linear-gradient(90deg, #0284c7 0%, #38bdf8 68%, #facc15 100%);
+        transform-origin: left center;
+        transform: scaleX(0);
+        animation: lector-progress-fill 2.1s cubic-bezier(0.22, 1, 0.36, 1) 0.45s forwards;
         will-change: transform;
       }
-      html[data-theme="dark"] .lector-boot-bar {
-        background-color: #38bdf8;
-      }
       html[data-theme="sepia"] .lector-boot-bar {
-        background-color: #0369a1;
+        background: linear-gradient(90deg, #0369a1 0%, #0284c7 68%, #eab308 100%);
       }
-      @keyframes lector-boot-enter {
-        from {
-          opacity: 0;
-          transform: translate3d(0, 6px, 0) scale3d(0.97, 0.97, 1);
-        }
-        to {
-          opacity: 1;
-          transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
-        }
+      #lector-boot-splash.lector-boot-splash--waiting .lector-boot-bar {
+        width: 48%;
+        transform-origin: center center;
+        animation: lector-boot-wait-slide 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
       }
-      @keyframes lector-boot-slide {
-        0% {
-          transform: translate3d(-110%, 0, 0);
-        }
-        100% {
-          transform: translate3d(260%, 0, 0);
-        }
+      .lector-boot-hint {
+        position: fixed;
+        bottom: max(22px, env(safe-area-inset-bottom, 0px));
+        left: 0;
+        right: 0;
+        text-align: center;
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+        color: rgba(15, 23, 42, 0.42);
+        opacity: 0;
+        animation: lector-hint-fade 0.5s ease 0.9s forwards;
+        pointer-events: none;
       }
-      @keyframes lector-boot-pulse {
-        0%, 100% {
-          opacity: 0.72;
-        }
-        50% {
-          opacity: 1;
-        }
+      html[data-theme="dark"] .lector-boot-hint {
+        color: rgba(248, 250, 252, 0.42);
+      }
+      html[data-theme="sepia"] .lector-boot-hint {
+        color: rgba(47, 36, 24, 0.46);
+      }
+      @keyframes lector-ambient-bloom {
+        0% { opacity: 0; transform: scale3d(0.6, 0.6, 1); }
+        60% { opacity: 1; transform: scale3d(1.06, 1.06, 1); }
+        100% { opacity: 0.9; transform: scale3d(1, 1, 1); }
+      }
+      @keyframes lector-mark-assemble {
+        0% { opacity: 0; transform: translate3d(0, 16px, 0) scale3d(0.72, 0.72, 1); }
+        100% { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+      }
+      @keyframes lector-page-fan-left {
+        0% { opacity: 0; transform: translate3d(0, 10px, 0) rotate(0deg) scale3d(0.84, 0.84, 1); }
+        100% { opacity: 0.88; transform: translate3d(-24px, 4px, 0) rotate(-13deg) scale3d(0.94, 0.94, 1); }
+      }
+      @keyframes lector-page-fan-right {
+        0% { opacity: 0; transform: translate3d(0, 10px, 0) rotate(0deg) scale3d(0.84, 0.84, 1); }
+        100% { opacity: 0.88; transform: translate3d(24px, 4px, 0) rotate(13deg) scale3d(0.94, 0.94, 1); }
+      }
+      @keyframes lector-sheet-pop {
+        from { opacity: 0; transform: translate3d(0, 8px, 0) scale3d(0.9, 0.9, 1); }
+        to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+      }
+      @keyframes lector-line-draw {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+      @keyframes lector-hl-sweep {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+      @keyframes lector-sheen-sweep {
+        from { transform: translate3d(-190%, 0, 0) rotate(22deg); }
+        to { transform: translate3d(290%, 0, 0) rotate(22deg); }
+      }
+      @keyframes lector-word-rise {
+        from { opacity: 0; transform: translate3d(0, 12px, 0); }
+        to { opacity: 1; transform: translate3d(0, 0, 0); }
+      }
+      @keyframes lector-sub-fade {
+        from { opacity: 0; transform: translate3d(0, 6px, 0); }
+        to { opacity: 1; transform: translate3d(0, 0, 0); }
+      }
+      @keyframes lector-fade-in {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @keyframes lector-hint-fade {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @keyframes lector-progress-fill {
+        0% { transform: scaleX(0); }
+        65% { transform: scaleX(0.84); }
+        100% { transform: scaleX(1); }
+      }
+      @keyframes lector-boot-wait-slide {
+        0% { transform: translate3d(-110%, 0, 0); }
+        100% { transform: translate3d(220%, 0, 0); }
+      }
+      html[data-boot-mode="minimal"] .lector-boot-ambient,
+      html[data-boot-mode="minimal"] .lector-boot-page,
+      html[data-boot-mode="minimal"] .lector-boot-sheen,
+      html[data-boot-mode="minimal"] .lector-boot-hint,
+      html[data-boot-mode="reduced"] .lector-boot-ambient,
+      html[data-boot-mode="reduced"] .lector-boot-page,
+      html[data-boot-mode="reduced"] .lector-boot-sheen,
+      html[data-boot-mode="reduced"] .lector-boot-hint {
+        display: none;
+      }
+      html[data-boot-mode="minimal"] .lector-boot-mark,
+      html[data-boot-mode="minimal"] .lector-boot-sheet,
+      html[data-boot-mode="minimal"] .lector-boot-line,
+      html[data-boot-mode="minimal"] .lector-boot-line--hl-fill,
+      html[data-boot-mode="minimal"] .lector-boot-line--hl-ink,
+      html[data-boot-mode="minimal"] .lector-boot-title,
+      html[data-boot-mode="minimal"] .lector-boot-title-hl,
+      html[data-boot-mode="minimal"] .lector-boot-subtitle,
+      html[data-boot-mode="minimal"] .lector-boot-track,
+      html[data-boot-mode="minimal"] .lector-boot-bar,
+      html[data-boot-mode="reduced"] .lector-boot-mark,
+      html[data-boot-mode="reduced"] .lector-boot-sheet,
+      html[data-boot-mode="reduced"] .lector-boot-line,
+      html[data-boot-mode="reduced"] .lector-boot-line--hl-fill,
+      html[data-boot-mode="reduced"] .lector-boot-line--hl-ink,
+      html[data-boot-mode="reduced"] .lector-boot-title,
+      html[data-boot-mode="reduced"] .lector-boot-title-hl,
+      html[data-boot-mode="reduced"] .lector-boot-subtitle,
+      html[data-boot-mode="reduced"] .lector-boot-track,
+      html[data-boot-mode="reduced"] .lector-boot-bar {
+        animation: none !important;
+        opacity: 1 !important;
+        transform: none !important;
       }
       @media (prefers-reduced-motion: reduce) {
         #lector-boot-splash {
-          transition: none;
+          transition: opacity 160ms ease-out;
         }
-        .lector-boot-card,
-        .lector-boot-hl,
-        .lector-boot-bar {
-          animation: none;
+        #lector-boot-splash.lector-boot-splash--exit {
+          transform: scale3d(1, 1, 1);
         }
+        .lector-boot-ambient,
+        .lector-boot-page,
+        .lector-boot-sheen,
+        .lector-boot-hint {
+          display: none;
+        }
+        .lector-boot-mark,
+        .lector-boot-sheet,
+        .lector-boot-line,
+        .lector-boot-line--hl-fill,
+        .lector-boot-line--hl-ink,
+        .lector-boot-title,
+        .lector-boot-title-hl,
+        .lector-boot-subtitle,
+        .lector-boot-track,
         .lector-boot-bar {
-          width: 55%;
-          transform: translate3d(40%, 0, 0);
+          animation: none !important;
+          opacity: 1 !important;
+          transform: none !important;
         }
       }
     </style>
@@ -313,23 +645,50 @@
   <body class="bg-white text-black dark:bg-black dark:text-white antialiased selection:bg-amber-200 selection:text-black">
     <div id="root"></div>
     <div id="lector-boot-splash" role="status" aria-live="polite" aria-label="Loading Lector">
-      <div class="lector-boot-card">
-        <div class="lector-boot-mark" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-            <rect x="4.5" y="3" width="19" height="22" rx="3.5" fill="#ffffff" />
-            <rect x="7.5" y="7.5" width="9.5" height="2" rx="1" fill="#0f172a" opacity="0.82" />
-            <rect x="7.5" y="11.2" width="13" height="1.6" rx="0.8" fill="#475569" opacity="0.45" />
-            <rect class="lector-boot-hl" x="7" y="14.2" width="14" height="3.4" rx="1.2" fill="#fde047" />
-            <rect x="8" y="15.1" width="9.5" height="1.6" rx="0.8" fill="#09090b" opacity="0.85" />
-            <rect x="7.5" y="19.3" width="11" height="1.6" rx="0.8" fill="#475569" opacity="0.4" />
-          </svg>
+      <div class="lector-boot-ambient" aria-hidden="true"></div>
+      <div class="lector-boot-stage">
+        <div class="lector-boot-emblem-wrap" aria-hidden="true">
+          <div class="lector-boot-page lector-boot-page--left"></div>
+          <div class="lector-boot-page lector-boot-page--right"></div>
+          <div class="lector-boot-mark">
+            <div class="lector-boot-sheen"></div>
+            <div class="lector-boot-sheet">
+              <span class="lector-boot-line lector-boot-line--1"></span>
+              <span class="lector-boot-line lector-boot-line--2"></span>
+              <span class="lector-boot-line lector-boot-line--hl">
+                <span class="lector-boot-line--hl-fill"></span>
+                <span class="lector-boot-line--hl-ink"></span>
+              </span>
+              <span class="lector-boot-line lector-boot-line--4"></span>
+            </div>
+          </div>
         </div>
-        <span class="lector-boot-title">Lector</span>
+        <div class="lector-boot-wordmark-wrap">
+          <span class="lector-boot-title">
+            Lector
+            <span class="lector-boot-title-hl" aria-hidden="true"></span>
+          </span>
+          <span class="lector-boot-subtitle">Academic Reader</span>
+        </div>
         <div class="lector-boot-track" aria-hidden="true">
           <div class="lector-boot-bar"></div>
         </div>
       </div>
+      <div class="lector-boot-hint" aria-hidden="true">Tap or click to skip</div>
     </div>
+    <script>
+      (function () {
+        var el = document.getElementById('lector-boot-splash');
+        if (!el) return;
+        var markSkip = function () {
+          if (window.__lectorBootMeta) {
+            window.__lectorBootMeta.skippedEarly = true;
+          }
+        };
+        el.addEventListener('pointerdown', markSkip, { once: true, passive: true });
+        el.addEventListener('click', markSkip, { once: true, passive: true });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

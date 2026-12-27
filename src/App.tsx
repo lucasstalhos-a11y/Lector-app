@@ -16,7 +16,6 @@ import {
   Search,
   X,
   Maximize2,
-  Keyboard,
   Clock,
   WifiOff,
   SlidersHorizontal,
@@ -31,12 +30,14 @@ import {
   RefreshCw,
   WrapText,
   FileText,
+  Settings,
 } from 'lucide-react';
 import {
   StudyDocument,
   StudyPage,
   HighlightAnnotation,
   PageBookmark,
+  SavedWordEntry,
   ReaderTheme,
   SearchResult,
   ActiveSearchTarget,
@@ -50,6 +51,8 @@ import {
   deleteDocumentFromDb,
   saveHighlightToDb,
   deleteHighlightFromDb,
+  saveWordEntryToDb,
+  deleteWordEntryFromDb,
   exportWorkspaceBundle,
   importWorkspaceBundle,
 } from './services/db';
@@ -72,19 +75,22 @@ import {
   mergeBookmarks,
 } from './services/bookmarks';
 import { PDFReaderPane } from './components/PDFReaderPane';
+import type { ResolvedWordPayload } from './components/WordDefinitionSidebar';
 import { FloatingSearchBar } from './components/FloatingSearchBar';
 import { ShortcutsOverviewDialog } from './components/ShortcutsOverviewDialog';
 import { StudyDrawer, StudyDrawerTab } from './components/StudyDrawer';
+import { SettingsModal } from './components/SettingsModal';
 import {
   ExportFallbackModal,
   ExportFallbackPayload,
 } from './components/ExportFallbackModal';
 import {
+  clampZoom,
+  getMaxZoomForDevice,
+  getZoomSnapTargets,
   snapZoomLevel,
   stepZoomLevel,
-  ZOOM_SNAP_TARGETS,
   MIN_ZOOM,
-  MAX_ZOOM,
 } from './services/sliderUtils';
 import {
   PdfViewMode,
@@ -93,6 +99,12 @@ import {
   resolveEffectivePageViewMode,
   saveStoredPdfViewMode,
 } from './services/zoomReflowPolicy';
+import {
+  getLineSpacingMultiplier,
+  loadUserSettings,
+  saveUserSettings,
+  type LectorUserSettings,
+} from './services/userSettings';
 import {
   formatSessionReadingMinutes,
   formatSessionReadingTooltip,
@@ -109,6 +121,8 @@ import {
 } from './services/androidNative';
 import {
   buildStudyNotesMarkdown,
+  buildVocabularyCsv,
+  buildVocabularyMarkdown,
   exportTextFile,
   exportWorkspaceJsonString,
 } from './services/localExport';
@@ -191,6 +205,23 @@ export default function App() {
   const [currentDocId, setCurrentDocId] = useState<string | null>(null);
   const [currentPageNumber, setCurrentPageNumber] = useState<number>(1);
   const [highlights, setHighlights] = useState<HighlightAnnotation[]>([]);
+  const [savedWords, setSavedWords] = useState<SavedWordEntry[]>([]);
+
+  const [userSettings, setUserSettings] = useState<LectorUserSettings>(() =>
+    loadUserSettings()
+  );
+  useEffect(() => {
+    saveUserSettings(userSettings);
+  }, [userSettings]);
+  useEffect(() => {
+    ttsEngine.setRate(userSettings.defaultSpeed);
+  }, [userSettings.defaultSpeed]);
+  const handleUpdateUserSettings = useCallback(
+    (patch: Partial<LectorUserSettings>) => {
+      setUserSettings((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
 
   const [readerTheme, setReaderTheme] = useState<ReaderTheme>(() => {
     try {
@@ -213,6 +244,7 @@ export default function App() {
   const [isSearchBarOpen, setIsSearchBarOpen] = useState<boolean>(false);
   const [isDocMenuOpen, setIsDocMenuOpen] = useState<boolean>(false);
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState<boolean>(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const dragDepthRef = useRef<number>(0);
 
@@ -285,11 +317,14 @@ export default function App() {
     useState<ActiveSearchTarget | null>(null);
   const [pageJumpRequest, setPageJumpRequest] = useState<{
     pageNumber: number;
+    flash?: boolean;
     seq: number;
   } | null>(null);
   const [paragraphJumpRequest, setParagraphJumpRequest] = useState<{
     pageNumber: number;
     paragraphId?: string;
+    wordIdx?: number;
+    flash?: boolean;
     seq: number;
   } | null>(null);
 
@@ -456,6 +491,7 @@ export default function App() {
         );
         setDocuments(data.documents);
         setHighlights(data.highlights);
+        setSavedWords(data.words);
         setCurrentDocId(selection.documentId);
         setCurrentPageNumber(selection.pageNumber);
         if (selection.documentId && selection.pageNumber > 1) {
@@ -594,10 +630,17 @@ export default function App() {
     }
   }, [isPhoneBar, isToolsMenuOpen]);
 
+  const maxZoom = getMaxZoomForDevice(env.device);
+  const zoomSnapTargets = useMemo(() => getZoomSnapTargets(maxZoom), [maxZoom]);
+  useEffect(() => {
+    setZoom((z) => clampZoom(z, maxZoom));
+  }, [maxZoom]);
+
   const isReaderMenusDimmed =
     isImmersiveMode &&
     !isDocMenuOpen &&
     !isToolsMenuOpen &&
+    !isSettingsOpen &&
     !isSearchBarOpen &&
     !isOverviewOpen &&
     !isStudyDrawerOpen &&
@@ -612,6 +655,7 @@ export default function App() {
 
   const backStateRef = useRef({
     hasExportFallback: false,
+    isSettingsOpen: false,
     isOverviewOpen: false,
     isToolsMenuOpen: false,
     isDocMenuOpen: false,
@@ -621,6 +665,7 @@ export default function App() {
   });
   backStateRef.current = {
     hasExportFallback: Boolean(exportFallbackPayload),
+    isSettingsOpen,
     isOverviewOpen,
     isToolsMenuOpen,
     isDocMenuOpen,
@@ -634,6 +679,10 @@ export default function App() {
       const s = backStateRef.current;
       if (s.hasExportFallback) {
         setExportFallbackPayload(null);
+        return true;
+      }
+      if (s.isSettingsOpen) {
+        setIsSettingsOpen(false);
         return true;
       }
       if (s.isOverviewOpen) {
@@ -692,12 +741,12 @@ export default function App() {
         }
         if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
           e.preventDefault();
-          setZoom((prev) => stepZoomLevel(prev, 1));
+          setZoom((prev) => stepZoomLevel(prev, 1, maxZoom));
           return;
         }
         if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
           e.preventDefault();
-          setZoom((prev) => stepZoomLevel(prev, -1));
+          setZoom((prev) => stepZoomLevel(prev, -1, maxZoom));
           return;
         }
         if (e.key === '0' || e.code === 'Numpad0') {
@@ -715,6 +764,7 @@ export default function App() {
         }
         e.preventDefault();
         setIsImmersiveMode(false);
+        setIsSettingsOpen(false);
         setIsOverviewOpen(false);
         setIsToolsMenuOpen(false);
         setIsDocMenuOpen(false);
@@ -748,6 +798,7 @@ export default function App() {
         }
         e.preventDefault();
         setIsImmersiveMode(false);
+        setIsSettingsOpen(false);
         setIsToolsMenuOpen(false);
         setIsDocMenuOpen(false);
         setIsSearchBarOpen(false);
@@ -783,6 +834,7 @@ export default function App() {
         }
         setIsDocMenuOpen(false);
         setIsToolsMenuOpen(false);
+        setIsSettingsOpen(false);
         setMovingDocId(null);
         setConfirmDeleteDocId(null);
         setConfirmDeleteFolder(null);
@@ -790,7 +842,12 @@ export default function App() {
         setRenamingDocId(null);
         setRenamingTitle('');
         setIsOverviewOpen(false);
-        if (!isSearchBarOpen && !isStudyDrawerOpen && !exportFallbackPayload) {
+        if (
+          !isSearchBarOpen &&
+          !isStudyDrawerOpen &&
+          !isSettingsOpen &&
+          !exportFallbackPayload
+        ) {
           setIsImmersiveMode(false);
         }
       }
@@ -799,8 +856,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     hasCurrentDocument,
+    maxZoom,
     isSearchBarOpen,
     isStudyDrawerOpen,
+    isSettingsOpen,
     exportFallbackPayload,
     isPhoneBar,
     isDocMenuOpen,
@@ -873,6 +932,15 @@ export default function App() {
         : 0,
     [bookmarks, currentDocument]
   );
+
+  const currentDocWords = useMemo(
+    () =>
+      currentDocument
+        ? savedWords.filter((w) => w.documentId === currentDocument.id)
+        : [],
+    [savedWords, currentDocument]
+  );
+  const currentDocWordsCount = currentDocWords.length;
 
   const isCurrentPageBookmarked = useMemo(
     () =>
@@ -1214,6 +1282,119 @@ export default function App() {
     showToast,
   ]);
 
+  const handleWordResolved = useCallback(
+    (payload: ResolvedWordPayload) => {
+      if (!currentDocument) return;
+      const normalized = payload.target.word.trim().toLowerCase();
+      const id = `word-${currentDocument.id}-${normalized || payload.target.wordIdx}`;
+      const entry: SavedWordEntry = {
+        id,
+        documentId: currentDocument.id,
+        word: payload.target.word,
+        lemma: payload.explanation.lemma,
+        language: payload.explanation.language,
+        partOfSpeech: payload.explanation.partOfSpeech,
+        meaning: payload.explanation.meaning,
+        translationEquivalent: payload.explanation.translationEquivalent,
+        pageNumber: payload.target.pageNumber,
+        paragraphId: payload.target.paragraphId,
+        wordIdx: payload.target.wordIdx,
+        sentenceContext: payload.target.sentenceContext,
+        lookedUpAt: new Date().toISOString(),
+      };
+      setSavedWords((prev) => [entry, ...prev.filter((w) => w.id !== id)]);
+      void saveWordEntryToDb(entry);
+    },
+    [currentDocument]
+  );
+
+  const handleDeleteSavedWord = useCallback(async (id: string) => {
+    setSavedWords((prev) => prev.filter((w) => w.id !== id));
+    await deleteWordEntryFromDb(id);
+  }, []);
+
+  const handleExportWordsCsv = useCallback(async () => {
+    if (!currentDocument) return;
+    const csv = buildVocabularyCsv(currentDocument, currentDocWords);
+    const filename = `${currentDocument.title}-words.csv`;
+    const title = `${currentDocument.title} — Vocabulary`;
+    const res = await exportTextFile({
+      filename,
+      content: csv,
+      mimeType: 'text/csv;charset=utf-8',
+      title,
+      preferMobileShare:
+        !env.isDesktopApp && (env.isNative || env.isPhone || env.isTablet),
+    });
+    if (res.needsFallbackSheet) {
+      setExportFallbackPayload({
+        title,
+        filename: res.filename,
+        content: csv,
+        mimeType: 'text/csv;charset=utf-8',
+        copiedToClipboard: res.copiedToClipboard,
+      });
+      return;
+    }
+    if (res.method === 'cancelled') return;
+    if (res.method === 'share') {
+      showToast(`Shared vocabulary (${res.filename}).`);
+    } else if (res.method === 'clipboard') {
+      showToast(`Copied vocabulary for "${currentDocument.title}" to clipboard.`);
+    } else {
+      showToast(`Exported vocabulary (${res.filename}).`);
+    }
+  }, [
+    currentDocument,
+    currentDocWords,
+    env.isDesktopApp,
+    env.isNative,
+    env.isPhone,
+    env.isTablet,
+    showToast,
+  ]);
+
+  const handleExportWordsMarkdown = useCallback(async () => {
+    if (!currentDocument) return;
+    const markdown = buildVocabularyMarkdown(currentDocument, currentDocWords);
+    const filename = `${currentDocument.title}-words.md`;
+    const title = `${currentDocument.title} — Vocabulary`;
+    const res = await exportTextFile({
+      filename,
+      content: markdown,
+      mimeType: 'text/markdown;charset=utf-8',
+      title,
+      preferMobileShare:
+        !env.isDesktopApp && (env.isNative || env.isPhone || env.isTablet),
+    });
+    if (res.needsFallbackSheet) {
+      setExportFallbackPayload({
+        title,
+        filename: res.filename,
+        content: markdown,
+        mimeType: 'text/markdown;charset=utf-8',
+        copiedToClipboard: res.copiedToClipboard,
+      });
+      return;
+    }
+    if (res.method === 'cancelled') return;
+    if (res.method === 'share') {
+      showToast(`Shared vocabulary (${res.filename}).`);
+    } else if (res.method === 'clipboard') {
+      showToast(`Copied vocabulary for "${currentDocument.title}" to clipboard.`);
+    } else {
+      showToast(`Exported vocabulary (${res.filename}).`);
+    }
+  }, [
+    currentDocument,
+    currentDocWords,
+    env.isDesktopApp,
+    env.isNative,
+    env.isPhone,
+    env.isTablet,
+    showToast,
+  ]);
+
   const handleImportWorkspaceBackup = useCallback(
     async (file: File) => {
       try {
@@ -1228,6 +1409,7 @@ export default function App() {
         const imported = await importWorkspaceBundle(parsed);
         setDocuments(imported.documents);
         setHighlights(imported.highlights);
+        setSavedWords(imported.words);
         setFolders((prev) => {
           const merged = new Set<string>(prev);
           for (const f of imported.folders) {
@@ -1248,6 +1430,11 @@ export default function App() {
           `${imported.documents.length} PDF${imported.documents.length === 1 ? '' : 's'}`,
           `${imported.highlights.length} note${imported.highlights.length === 1 ? '' : 's'}`,
         ];
+        if (imported.words.length > 0) {
+          summary.push(
+            `${imported.words.length} word${imported.words.length === 1 ? '' : 's'}`
+          );
+        }
         if (imported.folders.length > 0) {
           summary.push(
             `${imported.folders.length} folder${imported.folders.length === 1 ? '' : 's'}`
@@ -1277,6 +1464,7 @@ export default function App() {
     const updated = documents.filter((d) => d.id !== docId);
     setDocuments(updated);
     setHighlights((prev) => prev.filter((h) => h.documentId !== docId));
+    setSavedWords((prev) => prev.filter((w) => w.documentId !== docId));
     setBookmarks((prev) => removeBookmarksForDocument(prev, docId));
 
     if (currentDocId === docId) {
@@ -2082,15 +2270,16 @@ export default function App() {
                   </button>
                 )}
 
-                {/* 3. Study Drawer (Notes, Outline, Bookmarks) */}
+                {/* 3. Study Drawer (Notes, Words, Outline, Bookmarks) */}
                 <button
                   type="button"
                   aria-expanded={isStudyDrawerOpen}
-                  aria-label={`Study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
+                  aria-label={`Study drawer (${currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount} saved items)`}
                   onClick={() => {
                     setToolsDragY(0);
                     setIsDocMenuOpen(false);
                     setIsToolsMenuOpen(false);
+                    setIsSettingsOpen(false);
                     setIsSearchBarOpen(false);
                     setIsOverviewOpen(false);
                     setActiveSearchTarget(null);
@@ -2103,17 +2292,17 @@ export default function App() {
                       ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 border border-sky-500/40'
                       : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-700 dark:text-neutral-200'
                   }`}
-                  title="Study Drawer (Notes, Outline & Bookmarks)"
+                  title="Study Drawer (Notes, Words, Outline & Bookmarks)"
                 >
                   <NotebookText className="w-4 h-4 shrink-0" />
-                  {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                  {currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount > 0 && (
                     <span
                       aria-hidden="true"
                       className="absolute top-1 right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-sky-600 text-white text-[9px] font-bold leading-[15px] text-center"
                     >
-                      {currentDocHighlightsCount + currentDocBookmarksCount > 99
+                      {currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount > 99
                         ? '99+'
-                        : currentDocHighlightsCount + currentDocBookmarksCount}
+                        : currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount}
                     </span>
                   )}
                 </button>
@@ -2172,6 +2361,7 @@ export default function App() {
               onClick={() => {
                 setToolsDragY(0);
                 setIsDocMenuOpen(false);
+                setIsSettingsOpen(false);
                 setIsSearchBarOpen(false);
                 setIsStudyDrawerOpen(false);
                 setActiveSearchTarget(null);
@@ -2194,6 +2384,33 @@ export default function App() {
                   className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400"
                 />
               )}
+            </button>
+
+            {/* 6. Settings Gear Trigger */}
+            <button
+              type="button"
+              aria-expanded={isSettingsOpen}
+              aria-haspopup="dialog"
+              aria-label="Settings"
+              title="Settings"
+              onClick={() => {
+                setToolsDragY(0);
+                setIsDocMenuOpen(false);
+                setIsToolsMenuOpen(false);
+                setIsSearchBarOpen(false);
+                setIsOverviewOpen(false);
+                setActiveSearchTarget(null);
+                setIsSettingsOpen((prev) => !prev);
+              }}
+              className={`lector-press inline-flex items-center justify-center ${
+                isCompactLandscape ? 'min-w-[38px] h-9' : 'min-w-[40px] h-10'
+              } rounded-xl border transition-colors shrink-0 cursor-pointer ${
+                isSettingsOpen
+                  ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
+                  : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100'
+              }`}
+            >
+              <Settings className="w-4 h-4 shrink-0" />
             </button>
           </div>
         ) : (
@@ -2348,19 +2565,20 @@ export default function App() {
                   />
                 </button>
 
-                {/* Study Drawer (Notes, Outline & Bookmarks) */}
+                {/* Study Drawer (Notes, Words, Outline & Bookmarks) */}
                 <button
                   type="button"
                   aria-expanded={isStudyDrawerOpen}
-                  aria-label={`Open study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
+                  aria-label={`Open study drawer (${currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount} saved items)`}
                   onClick={() => {
                     setIsDocMenuOpen(false);
+                    setIsSettingsOpen(false);
                     setIsOverviewOpen(false);
                     setIsSearchBarOpen(false);
                     setActiveSearchTarget(null);
                     setIsStudyDrawerOpen((prev) => !prev);
                   }}
-                  title="Study Drawer — Notes, Outline & Bookmarks"
+                  title="Study Drawer — Notes, Words, Outline & Bookmarks"
                   className={`lector-press relative inline-flex items-center justify-center gap-1 ${
                     isCompactTopBar
                       ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
@@ -2379,11 +2597,11 @@ export default function App() {
                       Study
                     </span>
                   )}
-                  {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                  {currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount > 0 && (
                     <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-sky-600/90 text-white text-[10px] font-mono-num font-bold leading-none">
-                      {currentDocHighlightsCount + currentDocBookmarksCount > 99
+                      {currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount > 99
                         ? '99+'
-                        : currentDocHighlightsCount + currentDocBookmarksCount}
+                        : currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount}
                     </span>
                   )}
                 </button>
@@ -2499,92 +2717,9 @@ export default function App() {
               </>
             )}
 
-            {/* Reader Theme */}
-            <div
-              role="group"
-              aria-label="Reader color theme"
-              className="relative grid grid-cols-3 items-center p-0.5 bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 rounded-xl shrink-0"
-            >
-              <span
-                aria-hidden="true"
-                className={`lector-segment-thumb pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-lg shadow-xs ring-1 ${
-                  readerTheme === 'light'
-                    ? 'bg-white ring-slate-900/10'
-                    : readerTheme === 'sepia'
-                      ? 'bg-[#F4EEDC] ring-[#8C6D46]/30'
-                      : 'bg-neutral-950/90 ring-white/25'
-                }`}
-                style={{
-                  transform: `translate3d(${activeThemeIdx * 100}%, 0, 0)`,
-                }}
-              />
-              <button
-                type="button"
-                aria-label="Light theme"
-                aria-pressed={readerTheme === 'light'}
-                onClick={() => setReaderTheme('light')}
-                title="Light mode (white background, black text)"
-                className={`relative z-10 inline-flex items-center justify-center lector-press ${
-                  isCompactTopBar
-                    ? 'min-w-[30px] min-h-[32px]'
-                    : env.isTablet
-                      ? 'min-w-[34px] min-h-[34px]'
-                      : ''
-                } p-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
-                  readerTheme === 'light'
-                    ? 'text-black font-semibold'
-                    : 'text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white'
-                }`}
-              >
-                <Sun className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Sepia theme"
-                aria-pressed={readerTheme === 'sepia'}
-                onClick={() => setReaderTheme('sepia')}
-                title="Sepia mode"
-                className={`relative z-10 inline-flex items-center justify-center lector-press ${
-                  isCompactTopBar
-                    ? 'min-w-[30px] min-h-[32px] px-1.5'
-                    : env.isTablet
-                      ? 'min-w-[34px] min-h-[34px] px-1.5'
-                      : 'px-2'
-                } py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
-                  readerTheme === 'sepia'
-                    ? 'text-[#3A2C1E]'
-                    : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white'
-                }`}
-              >
-                SEP
-              </button>
-              <button
-                type="button"
-                aria-label="Dark theme"
-                aria-pressed={readerTheme === 'dark'}
-                onClick={() => setReaderTheme('dark')}
-                title="Dark mode (black background, white text)"
-                className={`relative z-10 inline-flex items-center justify-center lector-press ${
-                  isCompactTopBar
-                    ? 'min-w-[30px] min-h-[32px]'
-                    : env.isTablet
-                      ? 'min-w-[34px] min-h-[34px]'
-                      : ''
-                } p-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
-                  readerTheme === 'dark'
-                    ? 'text-white font-semibold'
-                    : 'text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white'
-                }`}
-              >
-                <Moon className="w-4 h-4" />
-              </button>
-            </div>
-
             {currentDocument && (
               <>
-                <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
-
-                {/* Smooth Magnetic Zoom Controls (50%–250%, -/+ presets, Ctrl+Scroll, Ctrl +/-/0) */}
+                {/* Smooth Magnetic Zoom Controls (50%–250% phone, 50%–400% tablet/desktop) */}
                 <div
                   title={`Page zoom (${zoom}%) — hold Ctrl + Scroll, use Ctrl +/-/0, or drag slider (click % to reset)`}
                   className="flex items-center gap-0.5 xl:gap-1 px-1 xl:px-1.5 py-0.5 xl:py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
@@ -2595,7 +2730,7 @@ export default function App() {
                     aria-label="Zoom out"
                     title="Zoom out (Ctrl+-)"
                     disabled={zoom <= MIN_ZOOM}
-                    onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
+                    onClick={() => setZoom((prev) => stepZoomLevel(prev, -1, maxZoom))}
                     className={`lector-press ${
                       env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
                     } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
@@ -2608,9 +2743,9 @@ export default function App() {
                         aria-hidden="true"
                         className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
                       >
-                        {ZOOM_SNAP_TARGETS.map((target) => {
+                        {zoomSnapTargets.map((target) => {
                           const pct =
-                            ((target - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
+                            ((target - MIN_ZOOM) / (maxZoom - MIN_ZOOM)) * 100;
                           const isActive = zoom === target;
                           return (
                             <span
@@ -2629,24 +2764,24 @@ export default function App() {
                         type="range"
                         aria-label="Zoom level"
                         min={MIN_ZOOM}
-                        max={MAX_ZOOM}
+                        max={maxZoom}
                         step={1}
                         value={zoom}
                         onChange={(e) =>
-                          setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
+                          setZoom(snapZoomLevel(parseInt(e.target.value, 10), maxZoom))
                         }
                         onKeyDown={(e) => {
                           if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
                             e.preventDefault();
-                            setZoom((prev) => stepZoomLevel(prev, 1));
+                            setZoom((prev) => stepZoomLevel(prev, 1, maxZoom));
                           } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
                             e.preventDefault();
-                            setZoom((prev) => stepZoomLevel(prev, -1));
+                            setZoom((prev) => stepZoomLevel(prev, -1, maxZoom));
                           }
                         }}
                         style={
                           {
-                            '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
+                            '--slider-pct': `${((zoom - MIN_ZOOM) / (maxZoom - MIN_ZOOM)) * 100}%`,
                           } as React.CSSProperties
                         }
                         className="lector-slider relative z-10 w-full"
@@ -2657,8 +2792,8 @@ export default function App() {
                     type="button"
                     aria-label="Zoom in"
                     title="Zoom in (Ctrl++)"
-                    disabled={zoom >= MAX_ZOOM}
-                    onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
+                    disabled={zoom >= maxZoom}
+                    onClick={() => setZoom((prev) => stepZoomLevel(prev, 1, maxZoom))}
                     className={`lector-press ${
                       env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
                     } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
@@ -2717,39 +2852,6 @@ export default function App() {
                 )}
 
                 <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
-
-                {/* Shortcuts Overview Dialog Trigger */}
-                {!(env.isTablet && !env.isLandscape && env.inputMode === 'touch') && (
-                  <button
-                    type="button"
-                    aria-expanded={isOverviewOpen}
-                    aria-haspopup="dialog"
-                    aria-label="Keyboard shortcuts overview"
-                    onClick={() => {
-                      setIsDocMenuOpen(false);
-                      setIsSearchBarOpen(false);
-                      setActiveSearchTarget(null);
-                      setIsOverviewOpen((prev) => !prev);
-                    }}
-                    title="Keyboard shortcuts overview (?)"
-                    className={`lector-press inline-flex items-center justify-center gap-1 ${
-                      isCompactTopBar
-                        ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                        : env.isTablet
-                          ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                          : 'px-2 2xl:px-2.5 py-1.5'
-                    } rounded-xl border transition-colors cursor-pointer shrink-0 ${
-                      isOverviewOpen
-                        ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
-                        : 'bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400'
-                    }`}
-                  >
-                    <Keyboard className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                    <span className="hidden 2xl:inline text-[13px] font-semibold">
-                      Overview
-                    </span>
-                  </button>
-                )}
               </>
             )}
 
@@ -2766,6 +2868,38 @@ export default function App() {
               </span>
             )}
 
+            {/* Settings Gear Trigger */}
+            <button
+              type="button"
+              aria-expanded={isSettingsOpen}
+              aria-haspopup="dialog"
+              aria-label="Settings"
+              title="Settings"
+              onClick={() => {
+                setIsDocMenuOpen(false);
+                setIsSearchBarOpen(false);
+                setIsOverviewOpen(false);
+                setActiveSearchTarget(null);
+                setIsSettingsOpen((prev) => !prev);
+              }}
+              className={`lector-press inline-flex items-center justify-center gap-1 ${
+                isCompactTopBar
+                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                  : env.isTablet
+                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                    : 'px-2 2xl:px-2.5 py-1.5'
+              } rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                isSettingsOpen
+                  ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
+                  : 'bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400'
+              }`}
+            >
+              <Settings className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span className="hidden 2xl:inline text-[13px] font-semibold">
+                Settings
+              </span>
+            </button>
+
             {/* Full Immersive Mode button */}
             {currentDocument && (
               <button
@@ -2775,6 +2909,7 @@ export default function App() {
                 onClick={() => {
                   setIsDocMenuOpen(false);
                   setIsToolsMenuOpen(false);
+                  setIsSettingsOpen(false);
                   setIsSearchBarOpen(false);
                   setIsOverviewOpen(false);
                   setIsImmersiveMode(true);
@@ -2811,6 +2946,7 @@ export default function App() {
           isImmersiveMode ||
           isDocMenuOpen ||
           isToolsMenuOpen ||
+          isSettingsOpen ||
           isSearchBarOpen ||
           isOverviewOpen ||
           isStudyDrawerOpen ||
@@ -2838,6 +2974,7 @@ export default function App() {
           isImmersiveMode ||
           isDocMenuOpen ||
           isToolsMenuOpen ||
+          isSettingsOpen ||
           isSearchBarOpen ||
           isOverviewOpen ||
           isStudyDrawerOpen ||
@@ -3233,7 +3370,7 @@ export default function App() {
                       aria-label="Zoom out"
                       title="Zoom out"
                       disabled={zoom <= MIN_ZOOM}
-                      onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
+                      onClick={() => setZoom((prev) => stepZoomLevel(prev, -1, maxZoom))}
                       className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                     >
                       <Minus className="w-4 h-4" />
@@ -3242,15 +3379,15 @@ export default function App() {
                       type="range"
                       aria-label="Zoom level"
                       min={MIN_ZOOM}
-                      max={MAX_ZOOM}
+                      max={maxZoom}
                       step={1}
                       value={zoom}
                       onChange={(e) =>
-                        setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
+                        setZoom(snapZoomLevel(parseInt(e.target.value, 10), maxZoom))
                       }
                       style={
                         {
-                          '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
+                          '--slider-pct': `${((zoom - MIN_ZOOM) / (maxZoom - MIN_ZOOM)) * 100}%`,
                         } as React.CSSProperties
                       }
                       className="lector-slider flex-1"
@@ -3259,8 +3396,8 @@ export default function App() {
                       type="button"
                       aria-label="Zoom in"
                       title="Zoom in"
-                      disabled={zoom >= MAX_ZOOM}
-                      onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
+                      disabled={zoom >= maxZoom}
+                      onClick={() => setZoom((prev) => stepZoomLevel(prev, 1, maxZoom))}
                       className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                     >
                       <Plus className="w-4 h-4" />
@@ -3279,6 +3416,7 @@ export default function App() {
                     setToolsDragY(0);
                     setIsToolsMenuOpen(false);
                     setIsDocMenuOpen(false);
+                    setIsSettingsOpen(false);
                     setIsSearchBarOpen(false);
                     setIsOverviewOpen(false);
                     setActiveSearchTarget(null);
@@ -3287,10 +3425,10 @@ export default function App() {
                   className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-sky-500/15 dark:bg-sky-400/20 border border-sky-500/35 text-xs font-semibold text-sky-900 dark:text-sky-100 transition-colors cursor-pointer"
                 >
                   <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span>Study Drawer (Notes, Outline &amp; Bookmarks)</span>
-                  {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                  <span>Study Drawer (Notes, Words, Outline &amp; Bookmarks)</span>
+                  {currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount > 0 && (
                     <span className="px-1.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-mono-num font-bold leading-none">
-                      {currentDocHighlightsCount + currentDocBookmarksCount}
+                      {currentDocHighlightsCount + currentDocBookmarksCount + currentDocWordsCount}
                     </span>
                   )}
                 </button>
@@ -3323,39 +3461,6 @@ export default function App() {
                 >
                   <FileDown className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                   <span>Export Notes (.md)</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={isCheckingUpdate}
-                onClick={() => void handleManualCheckForUpdates()}
-                className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 ${
-                    isCheckingUpdate ? 'animate-spin' : ''
-                  }`}
-                />
-                <span>
-                  {isCheckingUpdate
-                    ? 'Checking for updates…'
-                    : `Check for Updates (v${installedAppVersion})`}
-                </span>
-              </button>
-
-              {!env.isNative && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToolsDragY(0);
-                    setIsToolsMenuOpen(false);
-                    setIsOverviewOpen(true);
-                  }}
-                  className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  <Keyboard className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span>Keyboard Shortcuts</span>
                 </button>
               )}
             </div>
@@ -4022,11 +4127,21 @@ export default function App() {
               disableGlobalShortcuts={
                 isDocMenuOpen ||
                 isToolsMenuOpen ||
+                isSettingsOpen ||
                 isSearchBarOpen ||
                 isOverviewOpen ||
                 isStudyDrawerOpen ||
                 Boolean(exportFallbackPayload)
               }
+              hoverLookupEnabled={userSettings.hoverLookupEnabled}
+              hoverDelayMs={userSettings.hoverDelayMs}
+              touchHoldDelayMs={userSettings.touchHoldDelayMs}
+              autoScrollWhileReading={userSettings.autoScrollWhileReading}
+              reflowFontSizePx={userSettings.reflowFontSizePx}
+              reflowLineSpacingMultiplier={getLineSpacingMultiplier(
+                userSettings.reflowLineSpacing
+              )}
+              onWordResolved={handleWordResolved}
               onUpdateDocumentPage={handleUpdateDocumentPage}
               onShowToast={showToast}
               onRegisterBackHandler={handleRegisterBackHandler}
@@ -4042,7 +4157,7 @@ export default function App() {
         </section>
       </main>
 
-      {/* Unified 3-Tab Study Drawer (Notes, Outline, Bookmarks) */}
+      {/* Unified 4-Tab Study Drawer (Notes, Words, Outline, Bookmarks) */}
       {currentDocument && (
         <StudyDrawer
           isOpen={isStudyDrawerOpen}
@@ -4050,6 +4165,7 @@ export default function App() {
             Boolean(exportFallbackPayload) ||
             isDocMenuOpen ||
             isToolsMenuOpen ||
+            isSettingsOpen ||
             isSearchBarOpen ||
             isOverviewOpen
           }
@@ -4061,16 +4177,27 @@ export default function App() {
           readerTheme={readerTheme}
           highlights={highlights}
           bookmarks={bookmarks}
+          savedWords={currentDocWords}
+          readingTimeSlot={
+            <SessionReadingTimer
+              docId={currentDocument.id}
+              docTitle={currentDocument.title}
+              variant="compact"
+            />
+          }
           onJumpToPage={(pageNumber, paragraphId) => {
             setCurrentPageNumber(pageNumber);
-            setPageJumpRequest((prev) => ({
-              pageNumber,
-              seq: (prev?.seq ?? 0) + 1,
-            }));
             if (paragraphId) {
               setParagraphJumpRequest((prev) => ({
                 pageNumber,
                 paragraphId,
+                flash: true,
+                seq: (prev?.seq ?? 0) + 1,
+              }));
+            } else {
+              setPageJumpRequest((prev) => ({
+                pageNumber,
+                flash: true,
                 seq: (prev?.seq ?? 0) + 1,
               }));
             }
@@ -4078,8 +4205,22 @@ export default function App() {
               setIsStudyDrawerOpen(false);
             }
           }}
+          onJumpToWord={(pageNumber, paragraphId, wordIdx) => {
+            setCurrentPageNumber(pageNumber);
+            setParagraphJumpRequest((prev) => ({
+              pageNumber,
+              paragraphId,
+              wordIdx,
+              flash: true,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+            if (isPhoneBar) {
+              setIsStudyDrawerOpen(false);
+            }
+          }}
           onUpdateHighlightNote={handleUpdateHighlightNote}
           onDeleteHighlight={handleDeleteHighlight}
+          onDeleteSavedWord={handleDeleteSavedWord}
           onToggleBookmarkCurrentPage={handleToggleBookmarkCurrentPage}
           onUpdateBookmarkLabel={handleUpdateBookmarkLabel}
           onDeleteBookmark={handleDeleteBookmark}
@@ -4089,8 +4230,36 @@ export default function App() {
           onCopyNotesMarkdown={() => {
             void handleCopyNotesMarkdown();
           }}
+          onExportWordsCsv={() => {
+            void handleExportWordsCsv();
+          }}
+          onExportWordsMarkdown={() => {
+            void handleExportWordsMarkdown();
+          }}
         />
       )}
+
+      {/* Settings Modal / Sheet */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        readerTheme={readerTheme}
+        onThemeChange={setReaderTheme}
+        pdfViewMode={pdfViewMode}
+        onPdfViewModeChange={setPdfViewMode}
+        settings={userSettings}
+        onUpdateSettings={handleUpdateUserSettings}
+        onOpenShortcuts={() => {
+          setIsSettingsOpen(false);
+          setIsOverviewOpen(true);
+        }}
+        installedAppVersion={installedAppVersion}
+        updaterPlatform={updaterPlatform}
+        isCheckingUpdate={isCheckingUpdate}
+        onCheckForUpdates={() => {
+          void handleManualCheckForUpdates();
+        }}
+      />
 
       {/* Android-Safe Export Fallback Sheet */}
       <ExportFallbackModal

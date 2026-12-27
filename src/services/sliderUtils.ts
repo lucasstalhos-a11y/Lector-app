@@ -6,8 +6,23 @@ export const STANDARD_SPEED_STEPS = [
 ] as const;
 export const MIN_ZOOM = 50;
 export const MAX_ZOOM = 250;
+export const MAX_ZOOM_EXTENDED = 400;
 export const ZOOM_SNAP_TARGETS = [50, 75, 100, 125, 150, 175, 200, 250] as const;
+export const EXTENDED_ZOOM_SNAP_TARGETS = [50, 75, 100, 125, 150, 175, 200, 250, 300, 350, 400] as const;
 export const STANDARD_ZOOM_STEPS = [50, 60, 75, 80, 90, 100, 110, 125, 150, 175, 200, 225, 250] as const;
+export const EXTENDED_ZOOM_STEPS = [50, 60, 75, 80, 90, 100, 110, 125, 150, 175, 200, 225, 250, 275, 300, 350, 400] as const;
+
+export function getMaxZoomForDevice(device?: 'phone' | 'tablet' | 'desktop'): number {
+  return device === 'tablet' || device === 'desktop' ? MAX_ZOOM_EXTENDED : MAX_ZOOM;
+}
+
+export function getZoomSnapTargets(maxZoom: number = MAX_ZOOM): readonly number[] {
+  return maxZoom > MAX_ZOOM ? EXTENDED_ZOOM_SNAP_TARGETS : ZOOM_SNAP_TARGETS;
+}
+
+export function getZoomStepPresets(maxZoom: number = MAX_ZOOM): readonly number[] {
+  return maxZoom > MAX_ZOOM ? EXTENDED_ZOOM_STEPS : STANDARD_ZOOM_STEPS;
+}
 
 /**
  * Snaps a raw slider value to the nearest preset target when within `tolerance`.
@@ -60,32 +75,39 @@ export function stepSpeedRate(currentRate: number, direction: 1 | -1): number {
   return STANDARD_SPEED_STEPS[0];
 }
 
-export function clampZoom(rawZoom: number): number {
+export function clampZoom(rawZoom: number, maxZoom: number = MAX_ZOOM): number {
   if (!Number.isFinite(rawZoom)) return 100;
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, rawZoom));
+  const safeMax = Number.isFinite(maxZoom) && maxZoom >= MIN_ZOOM ? maxZoom : MAX_ZOOM;
+  return Math.max(MIN_ZOOM, Math.min(safeMax, rawZoom));
 }
 
-export function snapZoomLevel(rawZoom: number): number {
-  const clamped = clampZoom(rawZoom);
-  const snapped = snapToTarget(clamped, ZOOM_SNAP_TARGETS, 3);
-  return clampZoom(Math.round(snapped / 5) * 5);
+export function snapZoomLevel(rawZoom: number, maxZoom: number = MAX_ZOOM): number {
+  const clamped = clampZoom(rawZoom, maxZoom);
+  const targets = getZoomSnapTargets(maxZoom);
+  const snapped = snapToTarget(clamped, targets, 3);
+  return clampZoom(Math.round(snapped / 5) * 5, maxZoom);
 }
 
 /**
  * Steps to the next or previous standard zoom preset cleanly.
  */
-export function stepZoomLevel(currentZoom: number, direction: 1 | -1): number {
-  const zoom = clampZoom(currentZoom);
+export function stepZoomLevel(
+  currentZoom: number,
+  direction: 1 | -1,
+  maxZoom: number = MAX_ZOOM
+): number {
+  const zoom = clampZoom(currentZoom, maxZoom);
+  const steps = getZoomStepPresets(maxZoom);
   if (direction === 1) {
-    for (const step of STANDARD_ZOOM_STEPS) {
+    for (const step of steps) {
       if (step > zoom) return step;
     }
-    return STANDARD_ZOOM_STEPS[STANDARD_ZOOM_STEPS.length - 1];
+    return steps[steps.length - 1];
   }
-  for (let i = STANDARD_ZOOM_STEPS.length - 1; i >= 0; i--) {
-    if (STANDARD_ZOOM_STEPS[i] < zoom) return STANDARD_ZOOM_STEPS[i];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i] < zoom) return steps[i];
   }
-  return STANDARD_ZOOM_STEPS[0];
+  return steps[0];
 }
 
 /**
@@ -95,17 +117,18 @@ export function stepZoomLevel(currentZoom: number, direction: 1 | -1): number {
 export function computeWheelZoomTarget(
   currentZoom: number,
   deltaY: number,
-  deltaMode: number = 0
+  deltaMode: number = 0,
+  maxZoom: number = MAX_ZOOM
 ): number {
   if (!Number.isFinite(deltaY) || deltaY === 0) {
-    return clampZoom(currentZoom);
+    return clampZoom(currentZoom, maxZoom);
   }
   const pixelDelta =
     deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 320 : deltaY;
   // Clamp single-event spikes so fast wheel flicks remain smooth and controllable
   const clampedDelta = Math.max(-180, Math.min(180, pixelDelta));
   const scaleFactor = Math.exp(-clampedDelta * 0.00125);
-  return clampZoom(currentZoom * scaleFactor);
+  return clampZoom(currentZoom * scaleFactor, maxZoom);
 }
 
 /**
@@ -149,7 +172,8 @@ export function computeTouchPinchMidpoint(
 export function computePinchZoomTarget(
   startZoom: number,
   startDistance: number,
-  currentDistance: number
+  currentDistance: number,
+  maxZoom: number = MAX_ZOOM
 ): number {
   if (
     !Number.isFinite(startZoom) ||
@@ -158,9 +182,9 @@ export function computePinchZoomTarget(
     startDistance < 10 ||
     currentDistance <= 0
   ) {
-    return clampZoom(startZoom);
+    return clampZoom(startZoom, maxZoom);
   }
-  return clampZoom(startZoom * (currentDistance / startDistance));
+  return clampZoom(startZoom * (currentDistance / startDistance), maxZoom);
 }
 
 /**

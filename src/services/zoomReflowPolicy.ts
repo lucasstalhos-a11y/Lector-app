@@ -1,5 +1,5 @@
 import type { DeviceType } from './environmentDetector.ts';
-import { clampZoom } from './sliderUtils.ts';
+import { clampZoom, getMaxZoomForDevice, MAX_ZOOM } from './sliderUtils.ts';
 
 export type PdfViewMode = 'auto' | 'reflow' | 'original';
 export type EffectivePageViewMode = 'reflow' | 'original';
@@ -75,6 +75,7 @@ export interface AdaptiveReflowStyleParams {
   baseColumnWidthPx: number;
   baseFontPx: number;
   zoom: number;
+  lineSpacingMultiplier?: number;
 }
 
 export interface AdaptiveReflowStyleResult {
@@ -87,10 +88,18 @@ export interface AdaptiveReflowStyleResult {
   allowHorizontalOverflow: false;
 }
 
+function applyLineSpacingMultiplier(baseLineHeight: number, multiplier?: number): number {
+  if (typeof multiplier !== 'number' || !Number.isFinite(multiplier) || multiplier === 1) {
+    return baseLineHeight;
+  }
+  return Math.round(Math.max(1.2, Math.min(2.2, baseLineHeight * multiplier)) * 100) / 100;
+}
+
 export function computeAdaptiveReflowStyle(
   params: AdaptiveReflowStyleParams
 ): AdaptiveReflowStyleResult {
-  const zoomScale = clampZoom(params.zoom) / 100;
+  const maxZoom = getMaxZoomForDevice(params.device);
+  const zoomScale = clampZoom(params.zoom, maxZoom) / 100;
   const fontSizePx = Math.round(params.baseFontPx * zoomScale * 10) / 10;
   const safeAvail = Math.max(260, Math.round(params.availableWidthPx));
 
@@ -101,7 +110,8 @@ export function computeAdaptiveReflowStyle(
     const t = Math.max(0, Math.min(1, (zoomScale - 1.1) / 0.7));
     const paddingInlinePx = Math.round(18 - t * 6);
     const lineHeightT = Math.max(0, Math.min(1, (zoomScale - 1.0) / 1.0));
-    const lineHeight = Math.round((1.62 - lineHeightT * 0.18) * 100) / 100;
+    const baseLineHeight = Math.round((1.62 - lineHeightT * 0.18) * 100) / 100;
+    const lineHeight = applyLineSpacingMultiplier(baseLineHeight, params.lineSpacingMultiplier);
 
     return {
       fontSizePx,
@@ -118,7 +128,8 @@ export function computeAdaptiveReflowStyle(
     const t = Math.max(0, Math.min(1, (zoomScale - 1.1) / 0.7));
     const paddingInlinePx = Math.round(24 - t * 10);
     const lineHeightT = Math.max(0, Math.min(1, (zoomScale - 1.0) / 1.0));
-    const lineHeight = Math.round((1.58 - lineHeightT * 0.16) * 100) / 100;
+    const baseLineHeight = Math.round((1.58 - lineHeightT * 0.16) * 100) / 100;
+    const lineHeight = applyLineSpacingMultiplier(baseLineHeight, params.lineSpacingMultiplier);
     const maxWidthPx = Math.min(
       safeAvail,
       Math.round(Math.max(540, Math.min(720, safeAvail * 0.88)))
@@ -135,8 +146,8 @@ export function computeAdaptiveReflowStyle(
     };
   }
 
-  // Tablet & Desktop: gentle, non-aggressive column expansion strictly capped
-  // at viewport width so zooming wraps cleanly without forcing horizontal pan.
+  // Tablet & Desktop: gentle column expansion strictly capped at viewport width so
+  // zooming all the way up to 400% wraps cleanly without forcing horizontal scroll.
   const base = Math.min(
     safeAvail,
     Math.max(320, Math.round(params.baseColumnWidthPx))
@@ -146,12 +157,23 @@ export function computeAdaptiveReflowStyle(
       ? Math.round(base * (1 + (zoomScale - 1) * 0.35))
       : Math.round(base * (1 - (1 - zoomScale) * 0.5));
   const maxWidthPx = Math.min(safeAvail, Math.max(320, expanded));
-  const paddingInlinePx = Math.round(Math.max(20, Math.min(56, safeAvail * 0.032)));
+
+  const basePadX = Math.round(Math.max(20, Math.min(56, safeAvail * 0.032)));
+  const highZoomPadT = Math.max(0, Math.min(1, (zoomScale - 2.0) / 2.0));
+  const minHighZoomPadX = Math.max(16, Math.round(basePadX * 0.65));
+  const paddingInlinePx =
+    zoomScale > 2.0
+      ? Math.round(basePadX - highZoomPadT * (basePadX - minHighZoomPadX))
+      : basePadX;
+
   const paddingBlockPx = Math.round(
     Math.max(22, Math.min(48, 28 * Math.min(1.5, Math.max(0.85, zoomScale))))
   );
   const lineHeightT = Math.max(0, Math.min(1, (zoomScale - 1.2) / 1.1));
-  const lineHeight = Math.round((1.65 - lineHeightT * 0.15) * 100) / 100;
+  const extraZoomLhT = Math.max(0, Math.min(1, (zoomScale - 2.3) / 1.7));
+  const baseLineHeight =
+    Math.round((1.65 - lineHeightT * 0.15 - extraZoomLhT * 0.14) * 100) / 100;
+  const lineHeight = applyLineSpacingMultiplier(baseLineHeight, params.lineSpacingMultiplier);
 
   return {
     fontSizePx,
@@ -194,10 +216,11 @@ export function stepFluidZoom(
   currentZoom: number,
   targetZoom: number,
   dtMs: number,
-  responsiveness: number = 16
+  responsiveness: number = 16,
+  maxZoom: number = MAX_ZOOM
 ): { nextZoom: number; settled: boolean } {
   const safeCurrent = Number.isFinite(currentZoom) ? currentZoom : targetZoom;
-  const safeTarget = clampZoom(targetZoom);
+  const safeTarget = clampZoom(targetZoom, maxZoom);
   const diff = safeTarget - safeCurrent;
 
   if (Math.abs(diff) <= 0.15) {

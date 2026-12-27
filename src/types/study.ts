@@ -119,6 +119,22 @@ export interface PageBookmark {
   createdAt: string;
 }
 
+export interface SavedWordEntry {
+  id: string;
+  documentId: string;
+  word: string;
+  lemma?: string;
+  language: SupportedWordLang;
+  partOfSpeech?: string;
+  meaning: string;
+  translationEquivalent?: string;
+  pageNumber: number;
+  paragraphId: string;
+  wordIdx: number;
+  sentenceContext?: string;
+  lookedUpAt: string;
+}
+
 export interface PdfOutlineItem {
   id: string;
   title: string;

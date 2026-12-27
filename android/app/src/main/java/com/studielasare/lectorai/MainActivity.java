@@ -4,6 +4,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -59,6 +60,27 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        if (super.dispatchGenericMotionEvent(ev)) {
+            return true;
+        }
+        if (ev != null) {
+            int action = ev.getActionMasked();
+            if (
+                action == MotionEvent.ACTION_HOVER_ENTER ||
+                action == MotionEvent.ACTION_HOVER_MOVE ||
+                action == MotionEvent.ACTION_HOVER_EXIT
+            ) {
+                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView != null) {
+                    return webView.dispatchGenericMotionEvent(ev) || webView.onHoverEvent(ev);
+                }
+            }
+        }
+        return false;
+    }
+
     private void configureWebViewForReader() {
         if (getBridge() == null) {
             return;
@@ -68,6 +90,8 @@ public class MainActivity extends BridgeActivity {
             if (webView == null) {
                 return;
             }
+            webView.setFocusable(true);
+            webView.setFocusableInTouchMode(true);
             WebSettings settings = webView.getSettings();
             // Let Lector handle adaptive pinch-to-zoom and text wrapping without WebView interference
             settings.setSupportZoom(false);

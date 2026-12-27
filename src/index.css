@@ -488,6 +488,8 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
 
 /* Isolate reflow pages for locked 60/120fps live zoom wrapping on long PDFs */
 .lector-reflow-page {
+  box-sizing: border-box;
+  overflow-x: clip;
   contain: layout style;
   content-visibility: auto;
   contain-intrinsic-size: auto 640px;
@@ -555,6 +557,28 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
     opacity: 1;
     transform: scale3d(1, 1, 1);
   }
+}
+
+@keyframes lector-jump-flash {
+  0% {
+    background-color: rgba(56, 189, 248, 0.28);
+    box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.28);
+    border-radius: 6px;
+  }
+  60% {
+    background-color: rgba(56, 189, 248, 0.14);
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+    border-radius: 6px;
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0);
+    border-radius: 6px;
+  }
+}
+
+.lector-jump-flash {
+  animation: lector-jump-flash 1100ms var(--ease-spring) forwards;
 }
 
 .lector-backdrop-exit {
@@ -625,7 +649,8 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
   .lector-sidebar-exit-left,
   .lector-popover-exit,
   .lector-mode-settle,
-  .lector-boot-reveal {
+  .lector-boot-reveal,
+  .lector-jump-flash {
     animation: none !important;
   }
 

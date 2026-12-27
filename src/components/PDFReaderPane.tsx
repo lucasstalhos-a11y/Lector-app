@@ -61,20 +61,23 @@ import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import {
   WordDefinitionSidebar,
   WordDefinitionTarget,
+  ResolvedWordPayload,
   schedulePrefetchWordDefinition,
   cancelPrefetchWordDefinition,
   cleanWordToken,
 } from './WordDefinitionSidebar';
 import {
   HOVER_ENCYCLOPEDIA_DELAY_MS,
-  HOVER_PREFETCH_DELAY_MS,
+  HOVER_POINTER_MOVE_DEADZONE_PX,
   TOUCH_HOLD_ENCYCLOPEDIA_DELAY_MS,
   TOUCH_HOLD_MOVE_TOLERANCE_PX,
   WordSidebarMode,
+  computeHoverPrefetchDelayMs,
   hasPointerMovedPastDeadzone,
   isHoverCapablePointerType,
   isHoverableWordToken,
   resolveWordSpanFromTarget,
+  shouldAcceptHoverEvent,
   shouldDismissSidebarOnPointerMove,
   shouldKeepHoverForSameWord,
 } from '../services/hoverWordPolicy';
@@ -90,6 +93,7 @@ import {
   snapSpeedRate,
   stepSpeedRate,
   SPEED_SNAP_TARGETS,
+  getMaxZoomForDevice,
   clampZoom,
   snapZoomLevel,
   computeWheelZoomTarget,
@@ -146,10 +150,12 @@ export interface PDFReaderPaneProps {
   documents?: StudyDocument[];
   currentDocument: StudyDocument;
   currentPageNumber: number;
-  pageJumpRequest?: { pageNumber: number; seq: number } | null;
+  pageJumpRequest?: { pageNumber: number; flash?: boolean; seq: number } | null;
   paragraphJumpRequest?: {
     pageNumber: number;
     paragraphId?: string;
+    wordIdx?: number;
+    flash?: boolean;
     seq: number;
   } | null;
   onSelectPage: (pageNumber: number) => void;
@@ -177,6 +183,13 @@ export interface PDFReaderPaneProps {
   onToggleFocusDimmed?: () => void;
   onOverlayOpenChange?: (hasOpenOverlay: boolean) => void;
   disableGlobalShortcuts?: boolean;
+  hoverLookupEnabled?: boolean;
+  hoverDelayMs?: number;
+  touchHoldDelayMs?: number;
+  autoScrollWhileReading?: boolean;
+  reflowFontSizePx?: number | null;
+  reflowLineSpacingMultiplier?: number;
+  onWordResolved?: (payload: ResolvedWordPayload) => void;
   onUpdateDocumentPage?: (
     docId: string,
     updatedPage: StudyPage,
@@ -301,6 +314,7 @@ interface PageArticleProps {
   landscapeBaseWidthPx: number;
   availableReaderWidthPx: number;
   reflowFontBasePx: number;
+  reflowLineSpacingMultiplier: number;
   isPhoneViewport: boolean;
   deviceType: DeviceType;
   isLandscapeViewport: boolean;
@@ -405,6 +419,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
     landscapeBaseWidthPx,
     availableReaderWidthPx,
     reflowFontBasePx,
+    reflowLineSpacingMultiplier,
     isPhoneViewport,
     deviceType,
     isLandscapeViewport,
@@ -574,7 +589,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
     useEffect(() => {
       if (!isExactPdfPage || !pdfProxy || !isNearViewport) return;
 
-      const zoomScale = clampZoom(zoom) / 100;
+      const zoomScale = clampZoom(zoom, getMaxZoomForDevice(deviceType)) / 100;
       const aspect = (page.pageWidth || 595.28) / (page.pageHeight || 841.89);
       const envBaseWidth =
         aspect > 1.05 ? landscapeBaseWidthPx : portraitBaseWidthPx;
@@ -1301,7 +1316,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       );
     };
 
-    const zoomScale = clampZoom(zoom) / 100;
+    const zoomScale = clampZoom(zoom, getMaxZoomForDevice(deviceType)) / 100;
 
     if (isExactPdfPage) {
       const pW = page.pageWidth || 595.28;
@@ -1481,6 +1496,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       baseColumnWidthPx: portraitBaseWidthPx,
       baseFontPx: reflowFontBasePx,
       zoom,
+      lineSpacingMultiplier: reflowLineSpacingMultiplier,
     });
     const isEdgeToEdgePhone = reflowStyle.isEdgeToEdge;
     const useLeftAlign = isPhoneViewport || zoom > 140;
@@ -1702,6 +1718,7 @@ const MemoizedPageArticle = React.memo<PageArticleProps>(
       prev.landscapeBaseWidthPx === next.landscapeBaseWidthPx &&
       prev.availableReaderWidthPx === next.availableReaderWidthPx &&
       prev.reflowFontBasePx === next.reflowFontBasePx &&
+      prev.reflowLineSpacingMultiplier === next.reflowLineSpacingMultiplier &&
       prev.isPhoneViewport === next.isPhoneViewport &&
       prev.deviceType === next.deviceType &&
       prev.isLandscapeViewport === next.isLandscapeViewport &&
@@ -1746,11 +1763,35 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   onToggleFocusDimmed,
   onOverlayOpenChange,
   disableGlobalShortcuts = false,
+  hoverLookupEnabled = true,
+  hoverDelayMs = HOVER_ENCYCLOPEDIA_DELAY_MS,
+  touchHoldDelayMs = TOUCH_HOLD_ENCYCLOPEDIA_DELAY_MS,
+  autoScrollWhileReading = true,
+  reflowFontSizePx = null,
+  reflowLineSpacingMultiplier = 1,
+  onWordResolved,
   onUpdateDocumentPage,
   onShowToast,
   onRegisterBackHandler,
 }) => {
   const env = useEnvironment();
+  const maxZoom = getMaxZoomForDevice(env.device);
+  const maxZoomRef = useRef<number>(maxZoom);
+  maxZoomRef.current = maxZoom;
+  const hoverLookupEnabledRef = useRef<boolean>(hoverLookupEnabled);
+  hoverLookupEnabledRef.current = hoverLookupEnabled;
+  const hoverDelayMsRef = useRef<number>(hoverDelayMs);
+  hoverDelayMsRef.current = hoverDelayMs;
+  const touchHoldDelayMsRef = useRef<number>(touchHoldDelayMs);
+  touchHoldDelayMsRef.current = touchHoldDelayMs;
+  const autoScrollWhileReadingRef = useRef<boolean>(autoScrollWhileReading);
+  autoScrollWhileReadingRef.current = autoScrollWhileReading;
+  const lastTouchEventMsRef = useRef<number>(0);
+  const lastHoverPointerEventMsRef = useRef<number>(0);
+  const effectiveReflowFontBasePx =
+    typeof reflowFontSizePx === 'number' && Number.isFinite(reflowFontSizePx)
+      ? reflowFontSizePx
+      : env.layout.reflowFontBasePx;
   const isCompactLandscape = env.layout.isCompactLandscape;
   const isPhoneAudioBar = env.isPhone || isCompactLandscape || env.width < 780;
   const canDockWordInline = env.layout.canDockWordSidebarInline;
@@ -1891,12 +1932,14 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     availableWidthPx: number;
     baseColumnWidthPx: number;
     baseFontPx: number;
+    lineSpacingMultiplier: number;
   }>({
     device: env.device,
     isLandscape: env.isLandscape,
     availableWidthPx: env.width,
     baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
-    baseFontPx: env.layout.reflowFontBasePx,
+    baseFontPx: effectiveReflowFontBasePx,
+    lineSpacingMultiplier: reflowLineSpacingMultiplier,
   });
   const hasAnyRenderedExactPageRef = useRef<boolean>(false);
   const onZoomChangeRef = useRef(onZoomChange);
@@ -2136,8 +2179,28 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     []
   );
 
+  const jumpFlashTimersRef = useRef<WeakMap<HTMLElement, ReturnType<typeof setTimeout>>>(
+    new WeakMap()
+  );
+
+  const flashDomElement = useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    const prevTimer = jumpFlashTimersRef.current.get(el);
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+    }
+    el.classList.remove('lector-jump-flash');
+    void el.offsetWidth;
+    el.classList.add('lector-jump-flash');
+    const timer = setTimeout(() => {
+      el.classList.remove('lector-jump-flash');
+      jumpFlashTimersRef.current.delete(el);
+    }, 1150);
+    jumpFlashTimersRef.current.set(el, timer);
+  }, []);
+
   const triggerBriefWordFlash = useCallback(
-    (paragraphId: string, wordIdx: number) => {
+    (paragraphId: string, wordIdx: number, durationMs = 420) => {
       if (pressedWordTimerRef.current !== null) {
         clearTimeout(pressedWordTimerRef.current);
       }
@@ -2145,7 +2208,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       pressedWordTimerRef.current = setTimeout(() => {
         setPressedWordFlash(null);
         pressedWordTimerRef.current = null;
-      }, 420);
+      }, durationMs);
     },
     []
   );
@@ -2450,23 +2513,57 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         'start',
         pageJumpRequest.pageNumber !== 1 || scrollContainerRef.current?.scrollTop !== 0
       );
+      if (pageJumpRequest.flash) {
+        flashDomElement(el);
+      }
     }
-  }, [pageJumpRequest, scrollElementIntoReaderView]);
+  }, [pageJumpRequest, scrollElementIntoReaderView, flashDomElement]);
 
-  // Explicit paragraph/page jump from external navigation (e.g. annotations or notes list)
+  // Explicit paragraph/page/word jump from external navigation (e.g. annotations, notes, or saved words)
   useEffect(() => {
     if (!paragraphJumpRequest) return;
     const paraEl = paragraphJumpRequest.paragraphId
       ? paragraphRefs.current[paragraphJumpRequest.paragraphId]
       : null;
-    const targetEl =
-      paraEl || pageRefs.current[paragraphJumpRequest.pageNumber] || null;
+    const hasWordIdx =
+      typeof paragraphJumpRequest.wordIdx === 'number' &&
+      Number.isFinite(paragraphJumpRequest.wordIdx) &&
+      Boolean(paragraphJumpRequest.paragraphId);
+    const wordEl = hasWordIdx
+      ? (document.getElementById(
+          `tts-word-${paragraphJumpRequest.paragraphId}-${paragraphJumpRequest.wordIdx}`
+        ) as HTMLElement | null)
+      : null;
+    const pageEl = pageRefs.current[paragraphJumpRequest.pageNumber] || null;
+    const targetEl = wordEl || paraEl || pageEl;
     if (targetEl) {
-      scrollElementIntoReaderView(targetEl, paraEl ? 'center' : 'start', true);
+      scrollElementIntoReaderView(targetEl, wordEl || paraEl ? 'center' : 'start', true);
+    }
+    if (paragraphJumpRequest.flash) {
+      if (
+        wordEl &&
+        paragraphJumpRequest.paragraphId &&
+        typeof paragraphJumpRequest.wordIdx === 'number'
+      ) {
+        triggerBriefWordFlash(
+          paragraphJumpRequest.paragraphId,
+          paragraphJumpRequest.wordIdx,
+          1200
+        );
+        flashDomElement(paraEl);
+      } else {
+        flashDomElement(paraEl || pageEl);
+      }
     }
     lastReportedPageRef.current = paragraphJumpRequest.pageNumber;
     onSelectPage(paragraphJumpRequest.pageNumber);
-  }, [paragraphJumpRequest, scrollElementIntoReaderView, onSelectPage]);
+  }, [
+    paragraphJumpRequest,
+    scrollElementIntoReaderView,
+    onSelectPage,
+    triggerBriefWordFlash,
+    flashDomElement,
+  ]);
 
   // Cancel follow-camera whenever playback stops or pauses
   useEffect(() => {
@@ -2722,7 +2819,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         const followKey = `${st.paragraphId}:${st.wordIndex}`;
         if (followKey !== lastFollowedWordKeyRef.current) {
           lastFollowedWordKeyRef.current = followKey;
-          if (Date.now() - lastManualWheelMsRef.current >= 2200) {
+          if (
+            autoScrollWhileReadingRef.current &&
+            Date.now() - lastManualWheelMsRef.current >= 2200
+          ) {
             const targetParaId = st.paragraphId;
             const targetWordIndex = st.wordIndex;
             if (followMeasureRafRef.current !== null) {
@@ -2943,6 +3043,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       baseColumnWidthPx: params.baseColumnWidthPx,
       baseFontPx: params.baseFontPx,
       zoom: targetZoom,
+      lineSpacingMultiplier: params.lineSpacingMultiplier,
     });
     const vars = buildReflowCssVars(style);
     colEl.style.setProperty('--lector-reflow-font', vars['--lector-reflow-font']);
@@ -3030,7 +3131,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     }
     const hud = zoomHudRef.current;
     if (hud) {
-      hud.textContent = `${snapZoomLevel(targetZoom)}%`;
+      hud.textContent = `${snapZoomLevel(targetZoom, maxZoomRef.current)}%`;
       hud.style.opacity = '1';
       hud.style.transform = 'translate3d(-50%, 0, 0) scale3d(1, 1, 1)';
     }
@@ -3065,7 +3166,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       keepAliveWhilePinching: boolean,
       onSettled?: (finalZoom: number) => void
     ) => {
-      fluidTargetZoomRef.current = clampZoom(targetZoom);
+      fluidTargetZoomRef.current = clampZoom(targetZoom, maxZoomRef.current);
       isFluidReflowAnimatingRef.current = true;
       if (fluidZoomRafRef.current !== null) {
         return;
@@ -3083,7 +3184,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           current,
           target,
           dtMs,
-          responsiveness
+          responsiveness,
+          maxZoomRef.current
         );
 
         displayedZoomRef.current = nextZoom;
@@ -3092,7 +3194,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         pinLiveFluidAnchor();
 
         if (zoomHudRef.current) {
-          zoomHudRef.current.textContent = `${snapZoomLevel(nextZoom)}%`;
+          zoomHudRef.current.textContent = `${snapZoomLevel(nextZoom, maxZoomRef.current)}%`;
         }
 
         if (!settled || (keepAliveWhilePinching && isFluidPinchGestureRef.current)) {
@@ -3291,7 +3393,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
 
       const contentEl = zoomContentRef.current;
-      const finalZoom = snapZoomLevel(liveZoomTargetRef.current);
+      const finalZoom = snapZoomLevel(liveZoomTargetRef.current, maxZoomRef.current);
       displayedZoomRef.current = finalZoom;
 
       if (contentEl && isWheelZoomingRef.current) {
@@ -3326,11 +3428,11 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     };
 
     const commitLiveFluidWheelZoom = () => {
-      const finalZoom = snapZoomLevel(fluidTargetZoomRef.current);
+      const finalZoom = snapZoomLevel(fluidTargetZoomRef.current, maxZoomRef.current);
       isWheelZoomingRef.current = false;
       stopFluidZoomLoop();
       runFluidZoomToTarget(finalZoom, 18, false, (settledZoom) => {
-        const rounded = snapZoomLevel(settledZoom);
+        const rounded = snapZoomLevel(settledZoom, maxZoomRef.current);
         displayedZoomRef.current = rounded;
         fluidTargetZoomRef.current = rounded;
         liveZoomTargetRef.current = rounded;
@@ -3361,7 +3463,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       contentEl.style.transform = `scale3d(${ratio.toFixed(4)}, ${ratio.toFixed(4)}, 1)`;
 
       if (zoomHudRef.current) {
-        zoomHudRef.current.textContent = `${snapZoomLevel(displayedZoomRef.current)}%`;
+        zoomHudRef.current.textContent = `${snapZoomLevel(displayedZoomRef.current, maxZoomRef.current)}%`;
       }
 
       if (Math.abs(target - displayedZoomRef.current) >= 0.12) {
@@ -3428,7 +3530,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         const nextTarget = computeWheelZoomTarget(
           liveZoomTargetRef.current,
           e.deltaY,
-          e.deltaMode
+          e.deltaMode,
+          maxZoomRef.current
         );
         liveZoomTargetRef.current = nextTarget;
         if (!isWheelZoomingRef.current) {
@@ -3451,7 +3554,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const nextTarget = computeWheelZoomTarget(
         liveZoomTargetRef.current,
         e.deltaY,
-        e.deltaMode
+        e.deltaMode,
+        maxZoomRef.current
       );
       liveZoomTargetRef.current = nextTarget;
 
@@ -3548,14 +3652,15 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       const nextTarget = computePinchZoomTarget(
         pinchStartZoom,
         pinchStartDist,
-        dist
+        dist,
+        maxZoomRef.current
       );
 
       if (isFluidPinchMode) {
         liveZoomTargetRef.current = nextTarget;
         fluidTargetZoomRef.current = nextTarget;
         if (zoomHudRef.current) {
-          zoomHudRef.current.textContent = `${snapZoomLevel(nextTarget)}%`;
+          zoomHudRef.current.textContent = `${snapZoomLevel(nextTarget, maxZoomRef.current)}%`;
         }
         return;
       }
@@ -3573,7 +3678,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         contentEl.style.transform = `scale3d(${ratio.toFixed(4)}, ${ratio.toFixed(4)}, 1)`;
       }
       if (zoomHudRef.current) {
-        zoomHudRef.current.textContent = `${snapZoomLevel(nextTarget)}%`;
+        zoomHudRef.current.textContent = `${snapZoomLevel(nextTarget, maxZoomRef.current)}%`;
       }
     };
 
@@ -3585,10 +3690,13 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       if (isFluidPinchMode) {
         isFluidPinchMode = false;
         isFluidPinchGestureRef.current = false;
-        const snappedTarget = snapZoomLevel(fluidTargetZoomRef.current);
+        const snappedTarget = snapZoomLevel(
+          fluidTargetZoomRef.current,
+          maxZoomRef.current
+        );
         stopFluidZoomLoop();
         runFluidZoomToTarget(snappedTarget, 18, false, (settledZoom) => {
-          const finalZoom = snapZoomLevel(settledZoom);
+          const finalZoom = snapZoomLevel(settledZoom, maxZoomRef.current);
           displayedZoomRef.current = finalZoom;
           liveZoomTargetRef.current = finalZoom;
           fluidTargetZoomRef.current = finalZoom;
@@ -4393,8 +4501,19 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   }, []);
   dismissHoverSidebarRef.current = dismissHoverSidebar;
 
+  useEffect(() => {
+    if (!hoverLookupEnabled) {
+      cancelHoverDwell();
+      dismissHoverSidebar();
+    }
+  }, [hoverLookupEnabled, cancelHoverDwell, dismissHoverSidebar]);
+
   const armHoverForWordSpan = useCallback(
     (wordEl: HTMLElement, clientX: number, clientY: number) => {
+      if (!hoverLookupEnabledRef.current) {
+        cancelHoverDwell();
+        return;
+      }
       const paraId = wordEl.dataset.paraId;
       const rawIdx = wordEl.dataset.wordIdx;
       if (!paraId || rawIdx === undefined) {
@@ -4434,6 +4553,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       hoverWordKeyRef.current = wordKey;
       hoverAnchorRef.current = { x: clientX, y: clientY };
 
+      const hoverDelay = hoverDelayMsRef.current;
       const docLangPrefix = currentDocLangRef.current.slice(
         0,
         2
@@ -4442,12 +4562,13 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         rawToken,
         paraInfo.text,
         currentDocumentRef.current.title,
-        HOVER_PREFETCH_DELAY_MS,
+        computeHoverPrefetchDelayMs(hoverDelay),
         docLangPrefix
       );
 
       hoverDwellTimerRef.current = setTimeout(() => {
         hoverDwellTimerRef.current = null;
+        if (!hoverLookupEnabledRef.current) return;
         if (hoverWordKeyRef.current !== wordKey) return;
         if (
           (selectedWordTargetRef.current !== null &&
@@ -4469,7 +4590,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           wordIdx,
           sentenceContext: paraInfo.text,
         });
-      }, HOVER_ENCYCLOPEDIA_DELAY_MS);
+      }, hoverDelay);
     },
     [cancelHoverDwell]
   );
@@ -4508,7 +4629,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
       // Attach temporary release/scroll listeners so even if Android/iOS emits
       // `touchcancel` around ~450ms when starting OS long-press selection, holding
-      // the finger still completes the 2s lookup, while lifting or scrolling cancels it.
+      // the finger still completes the lookup, while lifting or scrolling cancels it.
       const scrollEl = scrollContainerRef.current;
       const onWindowTouchEnd = () => cancelTouchHold();
       const onWindowPointerUp = (ev: PointerEvent) => {
@@ -4532,6 +4653,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         scrollEl?.removeEventListener('scroll', onContainerScroll);
       };
 
+      const touchHoldDelay = touchHoldDelayMsRef.current;
       const docLangPrefix = currentDocLangRef.current.slice(
         0,
         2
@@ -4540,7 +4662,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         rawToken,
         paraInfo.text,
         currentDocumentRef.current.title,
-        HOVER_PREFETCH_DELAY_MS,
+        computeHoverPrefetchDelayMs(touchHoldDelay),
         docLangPrefix
       );
 
@@ -4576,22 +4698,58 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           wordIdx,
           sentenceContext: paraInfo.text,
         });
-      }, TOUCH_HOLD_ENCYCLOPEDIA_DELAY_MS);
+      }, touchHoldDelay);
     },
     [cancelTouchHold]
   );
 
-  const handleReaderPointerOver = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isHoverCapablePointerType(e.pointerType)) return;
-      if ((e.buttons & 1) !== 0) {
+  const handleHoverOverAt = useCallback(
+    (
+      target: EventTarget | null,
+      clientX: number,
+      clientY: number,
+      buttons: number,
+      source: 'pointer' | 'mouse',
+      pointerType?: string
+    ) => {
+      const nowMs = Date.now();
+      if (
+        !shouldAcceptHoverEvent({
+          kind: source,
+          pointerType,
+          buttons,
+          hoverEnabled: hoverLookupEnabledRef.current,
+          nowMs,
+          lastTouchMs: lastTouchEventMsRef.current,
+          lastPointerHoverMs: lastHoverPointerEventMsRef.current,
+        })
+      ) {
+        return;
+      }
+      if (source === 'pointer') {
+        lastHoverPointerEventMsRef.current = nowMs;
+      }
+      if ((buttons & 1) !== 0) {
         dismissHoverSidebar();
         return;
       }
-      const wordEl = resolveWordSpanFromTarget(e.target, e.clientX, e.clientY);
+      const wordEl = resolveWordSpanFromTarget(target, clientX, clientY);
       if (!wordEl) {
         if (wordSidebarModeRef.current === 'hover') {
           dismissHoverSidebar();
+        } else if (
+          hoverDwellTimerRef.current !== null &&
+          hoverAnchorRef.current &&
+          !hasPointerMovedPastDeadzone(
+            hoverAnchorRef.current.x,
+            hoverAnchorRef.current.y,
+            clientX,
+            clientY,
+            HOVER_POINTER_MOVE_DEADZONE_PX
+          )
+        ) {
+          // Tolerate tiny 1px gaps between inline word spans while dwelling
+          return;
         } else {
           cancelHoverDwell();
           hoverAnchorRef.current = null;
@@ -4615,19 +4773,42 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       ) {
         return;
       }
-      armHoverForWordSpan(wordEl, e.clientX, e.clientY);
+      armHoverForWordSpan(wordEl, clientX, clientY);
     },
     [armHoverForWordSpan, cancelHoverDwell, dismissHoverSidebar]
   );
 
-  const handleReaderPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isHoverCapablePointerType(e.pointerType)) return;
-      if ((e.buttons & 1) !== 0) {
+  const handleHoverMoveAt = useCallback(
+    (
+      target: EventTarget | null,
+      clientX: number,
+      clientY: number,
+      buttons: number,
+      source: 'pointer' | 'mouse',
+      pointerType?: string
+    ) => {
+      const nowMs = Date.now();
+      if (
+        !shouldAcceptHoverEvent({
+          kind: source,
+          pointerType,
+          buttons,
+          hoverEnabled: hoverLookupEnabledRef.current,
+          nowMs,
+          lastTouchMs: lastTouchEventMsRef.current,
+          lastPointerHoverMs: lastHoverPointerEventMsRef.current,
+        })
+      ) {
+        return;
+      }
+      if (source === 'pointer') {
+        lastHoverPointerEventMsRef.current = nowMs;
+      }
+      if ((buttons & 1) !== 0) {
         dismissHoverSidebar();
         return;
       }
-      const wordEl = resolveWordSpanFromTarget(e.target, e.clientX, e.clientY);
+      const wordEl = resolveWordSpanFromTarget(target, clientX, clientY);
       const wordKey = wordEl
         ? `${wordEl.dataset.paraId}:${wordEl.dataset.wordIdx}`
         : null;
@@ -4638,12 +4819,12 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         selectedWordTargetRef.current !== null
       ) {
         if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
-          hoverAnchorRef.current = { x: e.clientX, y: e.clientY };
+          hoverAnchorRef.current = { x: clientX, y: clientY };
           return;
         }
         if (wordEl) {
           dismissHoverSidebar();
-          armHoverForWordSpan(wordEl, e.clientX, e.clientY);
+          armHoverForWordSpan(wordEl, clientX, clientY);
           return;
         }
         if (
@@ -4651,8 +4832,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
             wordSidebarModeRef.current,
             true,
             hoverAnchorRef.current,
-            e.clientX,
-            e.clientY
+            clientX,
+            clientY
           )
         ) {
           dismissHoverSidebar();
@@ -4661,13 +4842,25 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       }
 
       // 2. Dwell timer is currently running: never reset on slight drift within the same word
+      //    or across a 1px inline gap inside the deadzone.
       if (hoverDwellTimerRef.current !== null) {
         if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
-          hoverAnchorRef.current = { x: e.clientX, y: e.clientY };
+          hoverAnchorRef.current = { x: clientX, y: clientY };
           return;
         }
         if (wordEl) {
-          armHoverForWordSpan(wordEl, e.clientX, e.clientY);
+          armHoverForWordSpan(wordEl, clientX, clientY);
+        } else if (
+          hoverAnchorRef.current &&
+          !hasPointerMovedPastDeadzone(
+            hoverAnchorRef.current.x,
+            hoverAnchorRef.current.y,
+            clientX,
+            clientY,
+            HOVER_POINTER_MOVE_DEADZONE_PX
+          )
+        ) {
+          return;
         } else {
           cancelHoverDwell();
           hoverAnchorRef.current = null;
@@ -4677,27 +4870,100 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
 
       // 3. No dwell timer running (e.g., after scroll, pinch zoom, or closing pinned panel): re-arm
       if (wordEl) {
-        armHoverForWordSpan(wordEl, e.clientX, e.clientY);
+        armHoverForWordSpan(wordEl, clientX, clientY);
       }
     },
     [armHoverForWordSpan, cancelHoverDwell, dismissHoverSidebar]
   );
 
-  // Global pointermove / blur safety net ONLY while temporary hover encyclopedia is open
+  const handleReaderPointerOver = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      handleHoverOverAt(e.target, e.clientX, e.clientY, e.buttons, 'pointer', e.pointerType);
+    },
+    [handleHoverOverAt]
+  );
+
+  const handleReaderPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      handleHoverMoveAt(e.target, e.clientX, e.clientY, e.buttons, 'pointer', e.pointerType);
+    },
+    [handleHoverMoveAt]
+  );
+
+  const handleReaderMouseOver = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      handleHoverOverAt(e.target, e.clientX, e.clientY, e.buttons, 'mouse');
+    },
+    [handleHoverOverAt]
+  );
+
+  const handleReaderMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      handleHoverMoveAt(e.target, e.clientX, e.clientY, e.buttons, 'mouse');
+    },
+    [handleHoverMoveAt]
+  );
+
+  const handleReaderPointerLeave = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (isHoverCapablePointerType(e.pointerType)) {
+        dismissHoverSidebar();
+      }
+    },
+    [dismissHoverSidebar]
+  );
+
+  const handleReaderMouseLeave = useCallback(() => {
+    const nowMs = Date.now();
+    if (
+      shouldAcceptHoverEvent({
+        kind: 'mouse',
+        hoverEnabled: hoverLookupEnabledRef.current,
+        nowMs,
+        lastTouchMs: lastTouchEventMsRef.current,
+        lastPointerHoverMs: lastHoverPointerEventMsRef.current,
+      })
+    ) {
+      dismissHoverSidebar();
+    }
+  }, [dismissHoverSidebar]);
+
+  // Global pointermove / mousemove / blur safety net ONLY while temporary hover encyclopedia is open
   // so moving the cursor away from the word immediately dismisses the temporary hover panel.
   const isHoverWordPreview =
     wordSidebarMode === 'hover' && selectedWordTarget !== null;
 
   useEffect(() => {
     if (!isHoverWordPreview) return;
-    const onWindowPointerMove = (ev: PointerEvent) => {
-      if (!isHoverCapablePointerType(ev.pointerType)) return;
-      const wordEl = resolveWordSpanFromTarget(ev.target, ev.clientX, ev.clientY);
+    const handleGlobalMove = (
+      target: EventTarget | null,
+      clientX: number,
+      clientY: number,
+      source: 'pointer' | 'mouse',
+      pointerType?: string
+    ) => {
+      const nowMs = Date.now();
+      if (
+        !shouldAcceptHoverEvent({
+          kind: source,
+          pointerType,
+          hoverEnabled: hoverLookupEnabledRef.current,
+          nowMs,
+          lastTouchMs: lastTouchEventMsRef.current,
+          lastPointerHoverMs: lastHoverPointerEventMsRef.current,
+        })
+      ) {
+        return;
+      }
+      if (source === 'pointer') {
+        lastHoverPointerEventMsRef.current = nowMs;
+      }
+      const wordEl = resolveWordSpanFromTarget(target, clientX, clientY);
       const wordKey = wordEl
         ? `${wordEl.dataset.paraId}:${wordEl.dataset.wordIdx}`
         : null;
       if (shouldKeepHoverForSameWord(hoverWordKeyRef.current, wordKey)) {
-        hoverAnchorRef.current = { x: ev.clientX, y: ev.clientY };
+        hoverAnchorRef.current = { x: clientX, y: clientY };
         return;
       }
       if (
@@ -4705,20 +4971,30 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           wordSidebarModeRef.current,
           selectedWordTargetRef.current !== null,
           hoverAnchorRef.current,
-          ev.clientX,
-          ev.clientY
+          clientX,
+          clientY
         )
       ) {
         dismissHoverSidebar();
       }
     };
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      handleGlobalMove(ev.target, ev.clientX, ev.clientY, 'pointer', ev.pointerType);
+    };
+    const onWindowMouseMove = (ev: MouseEvent) => {
+      handleGlobalMove(ev.target, ev.clientX, ev.clientY, 'mouse');
+    };
     const onWindowBlur = () => dismissHoverSidebar();
     window.addEventListener('pointermove', onWindowPointerMove, {
+      passive: true,
+    });
+    window.addEventListener('mousemove', onWindowMouseMove, {
       passive: true,
     });
     window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('mousemove', onWindowMouseMove);
       window.removeEventListener('blur', onWindowBlur);
     };
   }, [isHoverWordPreview, dismissHoverSidebar]);
@@ -5501,7 +5777,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     Math.max(280, effectiveAvailableWidth)
   );
   const scaledPageColumnWidth = Math.round(
-    fitColumnBaseWidth * (clampZoom(zoom) / 100)
+    fitColumnBaseWidth * (clampZoom(zoom, maxZoomRef.current) / 100)
   );
   const hasAnyExactPage = hasAnyRenderedExactPage;
   const allowHorizontalZoomPan =
@@ -5518,7 +5794,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
     isLandscape: env.isLandscape,
     availableWidthPx: effectiveAvailableWidth,
     baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
-    baseFontPx: env.layout.reflowFontBasePx,
+    baseFontPx: effectiveReflowFontBasePx,
+    lineSpacingMultiplier: reflowLineSpacingMultiplier,
   };
   const initialReflowCssVars = buildReflowCssVars(
     computeAdaptiveReflowStyle({
@@ -5526,8 +5803,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       isLandscape: env.isLandscape,
       availableWidthPx: effectiveAvailableWidth,
       baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
-      baseFontPx: env.layout.reflowFontBasePx,
+      baseFontPx: effectiveReflowFontBasePx,
       zoom: displayedZoomRef.current,
+      lineSpacingMultiplier: reflowLineSpacingMultiplier,
     })
   );
   const activeColumnWidthForSidebar = hasAnyExactPage
@@ -5537,8 +5815,9 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         isLandscape: env.isLandscape,
         availableWidthPx: effectiveAvailableWidth,
         baseColumnWidthPx: env.layout.portraitPageBaseWidthPx,
-        baseFontPx: env.layout.reflowFontBasePx,
+        baseFontPx: effectiveReflowFontBasePx,
         zoom,
+        lineSpacingMultiplier: reflowLineSpacingMultiplier,
       }).maxWidthPx;
   const sidebarPanelWidthPx = env.width >= 1536 ? 410 : 370;
   const wordSidebarRightPx = Math.max(
@@ -5578,11 +5857,10 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
         onScroll={handleScrollContainer}
         onPointerOver={handleReaderPointerOver}
         onPointerMove={handleReaderPointerMove}
-        onPointerLeave={(e) => {
-          if (isHoverCapablePointerType(e.pointerType)) {
-            dismissHoverSidebar();
-          }
-        }}
+        onPointerLeave={handleReaderPointerLeave}
+        onMouseOver={handleReaderMouseOver}
+        onMouseMove={handleReaderMouseMove}
+        onMouseLeave={handleReaderMouseLeave}
         onPointerDown={() => {
           if (
             underlinePopoverStateRef.current ||
@@ -5600,6 +5878,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           dismissHoverSidebar();
         }}
         onTouchStart={(e) => {
+          lastTouchEventMsRef.current = Date.now();
           if (e.touches.length !== 1) {
             tapStartRef.current = null;
             cancelTouchHold();
@@ -5635,6 +5914,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           };
         }}
         onTouchMove={(e) => {
+          lastTouchEventMsRef.current = Date.now();
           lastManualWheelMsRef.current = Date.now();
           cancelFollowCamera();
           dismissHoverSidebar();
@@ -5656,6 +5936,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           }
         }}
         onTouchEnd={(e) => {
+          lastTouchEventMsRef.current = Date.now();
           cancelTouchHold();
           const start = tapStartRef.current;
           tapStartRef.current = null;
@@ -5771,7 +6052,8 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
                   portraitBaseWidthPx={env.layout.portraitPageBaseWidthPx}
                   landscapeBaseWidthPx={env.layout.landscapePageBaseWidthPx}
                   availableReaderWidthPx={effectiveAvailableWidth}
-                  reflowFontBasePx={env.layout.reflowFontBasePx}
+                  reflowFontBasePx={effectiveReflowFontBasePx}
+                  reflowLineSpacingMultiplier={reflowLineSpacingMultiplier}
                   isPhoneViewport={env.isPhone}
                   deviceType={env.device}
                   isLandscapeViewport={env.isLandscape}
@@ -5863,6 +6145,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           setCuedWordTarget(null);
           startReadingByParagraphId(paraId, wIdx, 'center');
         }}
+        onWordResolved={onWordResolved}
       />
 
       {/* Anchored Underline & Comment Popover */}

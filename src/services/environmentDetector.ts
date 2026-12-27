@@ -159,7 +159,7 @@ export function classifyInputMode(signals: EnvironmentSignals): InputMode {
   if (signals.coarsePointer && !hasFine) {
     return 'touch';
   }
-  if (signals.finePointer && (hasCoarse || hasTouchHardware)) {
+  if (hasFine && (hasCoarse || hasTouchHardware)) {
     return 'hybrid';
   }
   if (hasCoarse || (hasTouchHardware && !signals.canHover)) {

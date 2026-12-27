@@ -89,6 +89,23 @@ function isNodeRuntime(): boolean {
   );
 }
 
+function isCapacitorNativeRuntime(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean(
+        (
+          window as unknown as {
+            Capacitor?: { isNativePlatform?: () => boolean };
+          }
+        ).Capacitor?.isNativePlatform?.()
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 interface JsonFetchOutcome {
   ok: boolean;
   data: any;
@@ -125,9 +142,28 @@ async function fetchJsonWithTimeout(
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
-  if (options?.withWikiUserAgent && isNodeRuntime()) {
+  if (options?.withWikiUserAgent && (isNodeRuntime() || isCapacitorNativeRuntime())) {
     headers['User-Agent'] = 'LectorAI/1.0 (Academic Study Reader)';
   }
+
+  const parseJsonResponse = async (res: Response): Promise<JsonFetchOutcome> => {
+    if (!res.ok) {
+      return { ok: false, data: null, networkFailed: false };
+    }
+    try {
+      const rawText =
+        typeof res.text === 'function'
+          ? await res.text()
+          : JSON.stringify(await res.json());
+      if (!rawText || !rawText.trim()) {
+        return { ok: false, data: null, networkFailed: false };
+      }
+      const parsed = JSON.parse(rawText);
+      return { ok: parsed !== null && parsed !== undefined, data: parsed, networkFailed: false };
+    } catch {
+      return { ok: false, data: null, networkFailed: false };
+    }
+  };
 
   try {
     const timeoutPromise = new Promise<null>((resolve) => {
@@ -143,13 +179,17 @@ async function fetchJsonWithTimeout(
     const fetchPromise = fetcher(url, {
       headers,
       signal: controller.signal,
-    }).then(async (res) => {
-      if (!res.ok) {
-        return { ok: false, data: null, networkFailed: false };
-      }
-      const json = await res.json().catch(() => null);
-      return { ok: json !== null, data: json, networkFailed: false };
-    });
+    })
+      .then(parseJsonResponse)
+      .catch(async (err) => {
+        // Some Android WebView / CapacitorHttp builds reject requests when AbortSignal
+        // cannot be serialized across the bridge; retry once without signal (still timeout-bounded).
+        if (!controller.signal.aborted && !options?.signal?.aborted && !options?.fetchImpl) {
+          const retryRes = await fetcher(url, { headers });
+          return parseJsonResponse(retryRes);
+        }
+        throw err;
+      });
 
     const winner = await Promise.race([fetchPromise, timeoutPromise]);
     if (winner === null) {

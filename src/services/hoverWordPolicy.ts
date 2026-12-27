@@ -1,19 +1,27 @@
 /**
  * Pure policy & geometry helpers for the hover-triggered temporary Vocabulary Encyclopedia.
  *
- * - Hovering over any lexical word for 2 seconds (2000ms) opens the side encyclopedia
- *   temporarily — works anytime (both during active TTS reading and while paused).
- * - Pressing and holding a word with a finger for 2 seconds (2000ms) opens the
- *   encyclopedia in pinned mode on touchscreens.
+ * - Hovering over any lexical word (default 700ms, adjustable in Settings) opens the side
+ *   encyclopedia temporarily — works anytime (both during active TTS reading and while paused).
+ * - Pressing and holding a word with a finger (default 1000ms, adjustable in Settings) opens
+ *   the encyclopedia in pinned mode on touchscreens.
  * - Moving the pointer past the 6px micro-jitter deadzone dismisses the temporary hover
  *   panel immediately without disturbing explicitly clicked/pinned word panels.
  */
 
 export const HOVER_PREFETCH_DELAY_MS = 280;
-export const HOVER_ENCYCLOPEDIA_DELAY_MS = 2000;
+export const DEFAULT_HOVER_ENCYCLOPEDIA_DELAY_MS = 700;
+export const MIN_HOVER_DELAY_MS = 300;
+export const MAX_HOVER_DELAY_MS = 2000;
+export const HOVER_ENCYCLOPEDIA_DELAY_MS = DEFAULT_HOVER_ENCYCLOPEDIA_DELAY_MS;
 export const HOVER_POINTER_MOVE_DEADZONE_PX = 6;
-export const TOUCH_HOLD_ENCYCLOPEDIA_DELAY_MS = 2000;
+
+export const DEFAULT_TOUCH_HOLD_DELAY_MS = 1000;
+export const MIN_TOUCH_HOLD_DELAY_MS = 400;
+export const MAX_TOUCH_HOLD_DELAY_MS = 2000;
+export const TOUCH_HOLD_ENCYCLOPEDIA_DELAY_MS = DEFAULT_TOUCH_HOLD_DELAY_MS;
 export const TOUCH_HOLD_MOVE_TOLERANCE_PX = 14;
+export const TOUCH_MOUSE_COMPAT_SUPPRESSION_MS = 650;
 
 export type WordSidebarMode = 'pinned' | 'hover';
 
@@ -128,5 +136,53 @@ export function resolveWordSpanFromTarget(
     }
   }
   return null;
+}
+
+export interface HoverEventCheckParams {
+  kind: 'pointer' | 'mouse';
+  pointerType?: string | null;
+  buttons?: number;
+  hoverEnabled?: boolean;
+  nowMs?: number;
+  lastTouchMs?: number;
+  lastPointerHoverMs?: number;
+}
+
+/**
+ * Decides per event (never per device classification) whether a hover event should arm,
+ * maintain, or dismiss the temporary Vocabulary Encyclopedia preview.
+ * - Accepts `pointer` events for mouse, pen, or empty pointerType; rejects `touch`.
+ * - Accepts legacy `mouse` events when no touch occurred recently and no equivalent
+ *   pointer hover event fired in the last 40ms (covers Android WebViews / Samsung DeX
+ *   that emit mouse hover events instead of pointerover/pointermove).
+ */
+export function shouldAcceptHoverEvent(params: HoverEventCheckParams): boolean {
+  if (params.hoverEnabled === false) return false;
+  if (((params.buttons ?? 0) & 1) !== 0) return false;
+
+  if (params.kind === 'pointer') {
+    return isHoverCapablePointerType(params.pointerType);
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const lastTouchMs = params.lastTouchMs ?? 0;
+  const lastPointerHoverMs = params.lastPointerHoverMs ?? 0;
+  if (lastTouchMs > 0 && nowMs - lastTouchMs < TOUCH_MOUSE_COMPAT_SUPPRESSION_MS) {
+    return false;
+  }
+  if (lastPointerHoverMs > 0 && nowMs - lastPointerHoverMs < 40) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Computes a responsive prefetch delay scaled to the configured hover dwell time.
+ */
+export function computeHoverPrefetchDelayMs(hoverDelayMs: number): number {
+  const safeDelay = Number.isFinite(hoverDelayMs)
+    ? hoverDelayMs
+    : DEFAULT_HOVER_ENCYCLOPEDIA_DELAY_MS;
+  return Math.min(HOVER_PREFETCH_DELAY_MS, Math.max(120, Math.round(safeDelay * 0.4)));
 }
 

@@ -34,8 +34,9 @@ import fs from 'node:fs';
 import {
   isLegacyDemoDocumentId,
   resolveStartupDocumentSelection,
+  validateWorkspaceBundle,
 } from '../src/services/db.ts';
-import type { StudyDocument } from '../src/types/study.ts';
+import type { SavedWordEntry, StudyDocument } from '../src/types/study.ts';
 import { detectEnvironmentFromSignals } from '../src/services/environmentDetector.ts';
 import {
   pageHasExtractableText,
@@ -44,6 +45,32 @@ import {
   buildReflowCssVars,
   stepFluidZoom,
 } from '../src/services/zoomReflowPolicy.ts';
+import {
+  shouldAcceptHoverEvent,
+  TOUCH_MOUSE_COMPAT_SUPPRESSION_MS,
+} from '../src/services/hoverWordPolicy.ts';
+import {
+  getMaxZoomForDevice,
+  getZoomSnapTargets,
+  getZoomStepPresets,
+  stepZoomLevel,
+  snapZoomLevel,
+  computePinchZoomTarget,
+} from '../src/services/sliderUtils.ts';
+import {
+  DEFAULT_USER_SETTINGS,
+  getLineSpacingMultiplier,
+  sanitizeUserSettings,
+} from '../src/services/userSettings.ts';
+import {
+  buildVocabularyCsv,
+  buildVocabularyMarkdown,
+} from '../src/services/localExport.ts';
+import {
+  BOOT_ANIMATION_DURATION_MS,
+  createBootSplashController,
+} from '../src/services/bootSplash.ts';
+import { resolveWordExplanation } from '../src/services/wordLookup.ts';
 
 const TEST_FIXTURE_DOCUMENTS: StudyDocument[] = [
   {
@@ -3155,10 +3182,8 @@ test('Broadcast Loudness Leveler, Layout v7 Width Precision & Hover Encyclopedia
     `Undersized single word "equilibrium" should expand (>30pt), got ${undersizedSingle[0].width.toFixed(2)}pt`
   );
 
-  // 3. Hover Encyclopedia Policy: 1.5-2s dwell window, lexical filtering, 6px deadzone & pinned protection
-  assert.ok(
-    HOVER_ENCYCLOPEDIA_DELAY_MS >= 1500 && HOVER_ENCYCLOPEDIA_DELAY_MS <= 2000
-  );
+  // 3. Hover Encyclopedia Policy: responsive 700ms default dwell, lexical filtering, 6px deadzone & pinned protection
+  assert.equal(HOVER_ENCYCLOPEDIA_DELAY_MS, 700);
   assert.equal(HOVER_POINTER_MOVE_DEADZONE_PX, 6);
 
   assert.equal(isHoverableWordToken('hemoglobin,'), true);
@@ -5253,6 +5278,389 @@ test('Fluid Zoom Reflow Helpers: emits exact CSS vars and steps monotonically at
     settled: true,
   });
 });
+
+test('v1.22 Hover Root Cause: per-event hover acceptance, legacy mouse fallback, tablet hybrid detection, Electron header sanitization, and text-JSON lookup parsing', async () => {
+  const now = 10_000;
+
+  // Pointer events: mouse, pen, and empty pointerType accepted; touch rejected; hoverEnabled=false blocks all
+  assert.equal(shouldAcceptHoverEvent({ kind: 'pointer', pointerType: 'mouse', nowMs: now }), true);
+  assert.equal(shouldAcceptHoverEvent({ kind: 'pointer', pointerType: 'pen', nowMs: now }), true);
+  assert.equal(shouldAcceptHoverEvent({ kind: 'pointer', pointerType: '', nowMs: now }), true);
+  assert.equal(shouldAcceptHoverEvent({ kind: 'pointer', pointerType: 'touch', nowMs: now }), false);
+  assert.equal(
+    shouldAcceptHoverEvent({ kind: 'pointer', pointerType: 'mouse', hoverEnabled: false, nowMs: now }),
+    false
+  );
+  assert.equal(
+    shouldAcceptHoverEvent({ kind: 'pointer', pointerType: 'mouse', buttons: 1, nowMs: now }),
+    false
+  );
+
+  // Legacy mouse fallback: accepted outside touch-compat window and after 40ms pointer dedupe
+  assert.equal(
+    shouldAcceptHoverEvent({
+      kind: 'mouse',
+      nowMs: now,
+      lastTouchMs: now - TOUCH_MOUSE_COMPAT_SUPPRESSION_MS - 50,
+      lastPointerHoverMs: now - 100,
+    }),
+    true
+  );
+  // Suppressed right after touch (synthetic compatibility mousemove)
+  assert.equal(
+    shouldAcceptHoverEvent({
+      kind: 'mouse',
+      nowMs: now,
+      lastTouchMs: now - 120,
+      lastPointerHoverMs: 0,
+    }),
+    false
+  );
+  // Deduped when a pointer hover event fired within 40ms
+  assert.equal(
+    shouldAcceptHoverEvent({
+      kind: 'mouse',
+      nowMs: now,
+      lastTouchMs: 0,
+      lastPointerHoverMs: now - 10,
+    }),
+    false
+  );
+
+  // Tablet with mouse attached (coarse primary pointer + anyFinePointer) classifies as hybrid, not touch-only
+  const tabletWithMouse = detectEnvironmentFromSignals({
+    width: 1480,
+    height: 924,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-X910) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+    maxTouchPoints: 5,
+    coarsePointer: true,
+    finePointer: false,
+    anyFinePointer: true,
+    anyCoarsePointer: true,
+    canHover: false,
+    isNativeCapacitor: true,
+    capacitorPlatform: 'android',
+    isDesktopApp: false,
+    isStandalonePwa: false,
+  });
+  assert.equal(tabletWithMouse.device, 'tablet');
+  assert.equal(tabletWithMouse.inputMode, 'hybrid');
+
+  // Electron proxy helpers strip encoding/hop-by-hop headers and enforce allowlist
+  const require = createRequire(import.meta.url);
+  const { sanitizeProxyResponseHeaders, isAllowedDictionaryProxyUrl } = require(
+    path.resolve(process.cwd(), 'desktop/protocolUtils.cjs')
+  );
+  const cleaned = sanitizeProxyResponseHeaders({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Encoding': 'br',
+    'Content-Length': '512',
+    'Transfer-Encoding': 'chunked',
+    Connection: 'keep-alive',
+    'Keep-Alive': 'timeout=5',
+    'Cache-Control': 'no-store',
+  });
+  assert.equal(cleaned.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(cleaned.get('cache-control'), 'no-store');
+  assert.equal(cleaned.get('content-encoding'), null);
+  assert.equal(cleaned.get('content-length'), null);
+  assert.equal(cleaned.get('transfer-encoding'), null);
+  assert.equal(cleaned.get('connection'), null);
+  assert.equal(cleaned.get('keep-alive'), null);
+
+  assert.equal(
+    isAllowedDictionaryProxyUrl('https://api.dictionaryapi.dev/api/v2/entries/en/test'),
+    true
+  );
+  assert.equal(
+    isAllowedDictionaryProxyUrl('https://en.wikipedia.org/api/rest_v1/page/summary/Test'),
+    true
+  );
+  assert.equal(isAllowedDictionaryProxyUrl('http://127.0.0.1:8080/secret'), false);
+  assert.equal(isAllowedDictionaryProxyUrl('https://evil.example.com/steal'), false);
+  assert.equal(isAllowedDictionaryProxyUrl('not-a-url'), false);
+
+  // resolveWordExplanation handles responses where .text() returns valid JSON (even if .json() fails)
+  const mockFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('dictionaryapi.dev')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify([
+            {
+              word: 'zephyr',
+              phonetic: '/ˈzɛf.ər/',
+              meanings: [
+                {
+                  partOfSpeech: 'noun',
+                  definitions: [{ definition: 'A soft, gentle breeze.' }],
+                },
+              ],
+            },
+          ]),
+        json: async () => {
+          throw new Error('json() should not be required');
+        },
+      } as unknown as Response;
+    }
+    return {
+      ok: false,
+      status: 404,
+      text: async () => '{}',
+      json: async () => ({}),
+    } as unknown as Response;
+  }) as typeof fetch;
+  const resolved = await resolveWordExplanation(
+    { word: 'zephyr', preferredLanguage: 'en' },
+    { fetchImpl: mockFetch }
+  );
+  assert.ok(resolved);
+  assert.equal(resolved.explanation.word, 'zephyr');
+  assert.match(resolved.explanation.meaning, /gentle breeze/i);
+});
+
+test('v1.22 Extended Zoom: 400% max on tablet/desktop in Wrap mode, 250% unchanged on phone', () => {
+  assert.equal(getMaxZoomForDevice('phone'), 250);
+  assert.equal(getMaxZoomForDevice('tablet'), 400);
+  assert.equal(getMaxZoomForDevice('desktop'), 400);
+
+  assert.equal(getZoomSnapTargets(250).at(-1), 250);
+  assert.equal(getZoomSnapTargets(400).at(-1), 400);
+  assert.equal(getZoomStepPresets(400).at(-1), 400);
+
+  assert.equal(stepZoomLevel(250, 1, 250), 250);
+  assert.ok(stepZoomLevel(250, 1, 400) > 250);
+  assert.equal(stepZoomLevel(400, 1, 400), 400);
+  assert.equal(snapZoomLevel(398, 400), 400);
+  assert.equal(computePinchZoomTarget(200, 100, 260, 400), 400);
+  assert.equal(computePinchZoomTarget(200, 100, 260, 250), 250);
+  assert.deepEqual(stepFluidZoom(400, 500, 16.667, 18, 400), {
+    nextZoom: 400,
+    settled: true,
+  });
+
+  // Tablet at 300% and 400% stays strictly within viewport width with larger readable font
+  const tablet100 = computeAdaptiveReflowStyle({
+    device: 'tablet',
+    isLandscape: true,
+    availableWidthPx: 1400,
+    baseColumnWidthPx: 860,
+    baseFontPx: 16,
+    zoom: 100,
+  });
+  const tablet300 = computeAdaptiveReflowStyle({
+    device: 'tablet',
+    isLandscape: true,
+    availableWidthPx: 1400,
+    baseColumnWidthPx: 860,
+    baseFontPx: 16,
+    zoom: 300,
+  });
+  const tablet400 = computeAdaptiveReflowStyle({
+    device: 'tablet',
+    isLandscape: true,
+    availableWidthPx: 1400,
+    baseColumnWidthPx: 860,
+    baseFontPx: 16,
+    zoom: 400,
+  });
+  assert.ok(tablet300.maxWidthPx <= 1400);
+  assert.ok(tablet400.maxWidthPx <= 1400);
+  assert.ok(tablet300.fontSizePx > tablet100.fontSizePx);
+  assert.ok(tablet400.fontSizePx > tablet300.fontSizePx);
+
+  // User line spacing multiplier adjusts line-height cleanly
+  const relaxedTablet = computeAdaptiveReflowStyle({
+    device: 'tablet',
+    isLandscape: true,
+    availableWidthPx: 1400,
+    baseColumnWidthPx: 860,
+    baseFontPx: 16,
+    zoom: 125,
+    lineSpacingMultiplier: getLineSpacingMultiplier('relaxed'),
+  });
+  const compactTablet = computeAdaptiveReflowStyle({
+    device: 'tablet',
+    isLandscape: true,
+    availableWidthPx: 1400,
+    baseColumnWidthPx: 860,
+    baseFontPx: 16,
+    zoom: 125,
+    lineSpacingMultiplier: getLineSpacingMultiplier('compact'),
+  });
+  assert.ok(relaxedTablet.lineHeight > compactTablet.lineHeight);
+  assert.ok(buildReflowCssVars(tablet400)['--lector-reflow-font'].endsWith('px'));
+});
+
+test('v1.22 User Settings: sanitization bounds and line spacing multipliers', () => {
+  assert.deepEqual(sanitizeUserSettings(null), DEFAULT_USER_SETTINGS);
+  const clamped = sanitizeUserSettings({
+    reflowFontSizePx: 99,
+    reflowLineSpacing: 'invalid',
+    defaultSpeed: 9.9,
+    autoScrollWhileReading: false,
+    hoverLookupEnabled: false,
+    hoverDelayMs: 50,
+    touchHoldDelayMs: 9999,
+    showBootAnimation: false,
+  });
+  assert.equal(clamped.reflowFontSizePx, 24);
+  assert.equal(clamped.reflowLineSpacing, 'normal');
+  assert.equal(clamped.defaultSpeed, 2.0);
+  assert.equal(clamped.autoScrollWhileReading, false);
+  assert.equal(clamped.hoverLookupEnabled, false);
+  assert.equal(clamped.hoverDelayMs, 300);
+  assert.equal(clamped.touchHoldDelayMs, 2000);
+  assert.equal(clamped.showBootAnimation, false);
+
+  assert.ok(getLineSpacingMultiplier('compact') < getLineSpacingMultiplier('normal'));
+  assert.ok(getLineSpacingMultiplier('normal') < getLineSpacingMultiplier('relaxed'));
+});
+
+test('v1.22 Study Words: workspace bundle v1/v2 backwards compat, word sanitization, CSV escaping, and Markdown export', () => {
+  const sampleDoc = TEST_FIXTURE_DOCUMENTS[0];
+  const sampleWord: SavedWordEntry = {
+    id: 'word-doc-fixture-physio-affinitet',
+    documentId: sampleDoc.id,
+    word: 'affinitet',
+    lemma: 'affinitet',
+    language: 'sv',
+    partOfSpeech: 'substantiv',
+    meaning: 'Benägenhet, "kemisk" dragning',
+    translationEquivalent: 'affinity',
+    pageNumber: 1,
+    paragraphId: 'p1-2',
+    wordIdx: 8,
+    sentenceContext: 'Hemoglobinets affinitet för syre.',
+    lookedUpAt: '2026-12-27T12:00:00.000Z',
+  };
+
+  // v1/v2 bundle without words stays valid (words omitted as undefined)
+  const legacyValidated = validateWorkspaceBundle({
+    version: 2,
+    exportedAt: '2026-12-27T12:00:00.000Z',
+    documents: [sampleDoc],
+    highlights: [],
+  });
+  assert.equal(legacyValidated.words, undefined);
+
+  // v3 bundle preserves valid words and drops malformed entries
+  const v3Validated = validateWorkspaceBundle({
+    version: 3,
+    exportedAt: '2026-12-27T12:00:00.000Z',
+    documents: [sampleDoc],
+    highlights: [],
+    words: [sampleWord, { broken: true }],
+  });
+  assert.ok(v3Validated.words);
+  assert.equal(v3Validated.words.length, 1);
+  assert.equal(v3Validated.words[0].word, 'affinitet');
+
+  // CSV escapes quotes and commas according to RFC 4180
+  const csv = buildVocabularyCsv(sampleDoc, [sampleWord]);
+  assert.ok(csv.includes('Word,Language,Part of Speech,Translation,Definition,Page,Context'));
+  assert.ok(csv.includes('"Benägenhet, ""kemisk"" dragning"'));
+
+  // Markdown export includes title, word, translation, and page reference
+  const md = buildVocabularyMarkdown(sampleDoc, [sampleWord]);
+  assert.match(md, /affinitet/);
+  assert.match(md, /affinity/);
+  assert.match(md, /p\. 1/);
+});
+
+test('v1.22 Boot Splash Controller: cold start duration, slow load wait, skip before/after ready, reduced motion, and disabled setting', () => {
+  type FakeTimer = { id: ReturnType<typeof setTimeout>; fn: () => void; ms: number };
+  const makeScheduler = () => {
+    let nextId = 1;
+    const timers: FakeTimer[] = [];
+    return {
+      timers,
+      setTimer: (fn: () => void, ms: number) => {
+        const id = nextId++ as unknown as ReturnType<typeof setTimeout>;
+        timers.push({ id, fn, ms });
+        return id;
+      },
+      clearTimer: (id: ReturnType<typeof setTimeout>) => {
+        const idx = timers.findIndex((t) => t.id === id);
+        if (idx >= 0) timers.splice(idx, 1);
+      },
+    };
+  };
+
+  // 1. Normal cold start: waits for BOTH animation timer and appReady
+  const s1 = makeScheduler();
+  const dismissed1: boolean[] = [];
+  let waiting1 = 0;
+  const c1 = createBootSplashController({
+    setTimer: s1.setTimer,
+    clearTimer: s1.clearTimer,
+    onWaiting: () => {
+      waiting1 += 1;
+    },
+    onDismiss: (fast) => dismissed1.push(fast),
+  });
+  assert.equal(s1.timers[0]?.ms, BOOT_ANIMATION_DURATION_MS);
+  c1.notifyAppReady();
+  assert.equal(dismissed1.length, 0);
+  s1.timers[0].fn();
+  assert.deepEqual(dismissed1, [false]);
+  assert.equal(waiting1, 0);
+  // Never replays or double-dismisses
+  c1.notifyAppReady();
+  c1.requestSkip();
+  assert.deepEqual(dismissed1, [false]);
+
+  // 2. Slow loading: animation finishes first -> waits gracefully until appReady
+  const s2 = makeScheduler();
+  const dismissed2: boolean[] = [];
+  let waiting2 = 0;
+  const c2 = createBootSplashController({
+    setTimer: s2.setTimer,
+    clearTimer: s2.clearTimer,
+    onWaiting: () => {
+      waiting2 += 1;
+    },
+    onDismiss: (fast) => dismissed2.push(fast),
+  });
+  s2.timers[0].fn();
+  assert.equal(waiting2, 1);
+  assert.equal(dismissed2.length, 0);
+  c2.notifyAppReady();
+  assert.deepEqual(dismissed2, [false]);
+
+  // 3. Tap to skip before appReady queues skip and dismisses fast once ready (no wrong-doc flash)
+  const s3 = makeScheduler();
+  const dismissed3: boolean[] = [];
+  const c3 = createBootSplashController({
+    setTimer: s3.setTimer,
+    clearTimer: s3.clearTimer,
+    onDismiss: (fast) => dismissed3.push(fast),
+  });
+  c3.requestSkip();
+  assert.equal(dismissed3.length, 0);
+  c3.notifyAppReady();
+  assert.deepEqual(dismissed3, [true]);
+
+  // 4. Reduced motion & disabled setting dismiss fast immediately upon appReady
+  const dismissed4: boolean[] = [];
+  const c4 = createBootSplashController({
+    reducedMotion: true,
+    onDismiss: (fast) => dismissed4.push(fast),
+  });
+  c4.notifyAppReady();
+  assert.deepEqual(dismissed4, [true]);
+
+  const dismissed5: boolean[] = [];
+  const c5 = createBootSplashController({
+    animationEnabled: false,
+    onDismiss: (fast) => dismissed5.push(fast),
+  });
+  c5.notifyAppReady();
+  assert.deepEqual(dismissed5, [true]);
+});
+
 
 
 

@@ -4378,6 +4378,27 @@ export class NeuralTTSEngine {
     }
   }
 
+  public getPreferredVoiceForLang(lang: SupportedDocLang): SupportedNeuralVoice {
+    return this.resolvePreferredVoice(lang);
+  }
+
+  public setPreferredVoiceForLang(
+    lang: SupportedDocLang,
+    newVoice: SupportedNeuralVoice
+  ) {
+    const safeLang = normalizeDocLang(lang);
+    if (!isVoiceValidForLang(newVoice, safeLang)) return;
+
+    this.preferredVoiceByLang[safeLang] = newVoice;
+    this.savePreferredVoices();
+
+    if (normalizeDocLang(this.state.lang) === safeLang) {
+      this.setVoice(newVoice);
+    } else {
+      this.emit();
+    }
+  }
+
   public setVoice(newVoice: SupportedNeuralVoice) {
     const safeLang = normalizeDocLang(this.state.lang);
     if (!isVoiceValidForLang(newVoice, safeLang)) return;

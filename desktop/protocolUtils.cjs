@@ -89,10 +89,64 @@ function resolveDistFilePath(distRoot, urlPathname) {
   return resolvedTarget;
 }
 
+const ALLOWED_DICTIONARY_PROXY_HOSTS = new Set([
+  'translate.googleapis.com',
+  'api.dictionaryapi.dev',
+  'en.wiktionary.org',
+  'en.wikipedia.org',
+  'sv.wikipedia.org',
+  'it.wikipedia.org',
+  'es.wikipedia.org',
+]);
+
+const STRIPPED_PROXY_RESPONSE_HEADERS = [
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+];
+
+function sanitizeProxyResponseHeaders(headers) {
+  const clean = new Headers();
+  if (!headers) return clean;
+  if (typeof headers.forEach === 'function') {
+    headers.forEach((value, key) => {
+      if (!STRIPPED_PROXY_RESPONSE_HEADERS.includes(String(key).toLowerCase())) {
+        clean.append(key, value);
+      }
+    });
+    return clean;
+  }
+  if (typeof headers === 'object') {
+    for (const [key, value] of Object.entries(headers)) {
+      if (value === undefined || value === null) continue;
+      if (!STRIPPED_PROXY_RESPONSE_HEADERS.includes(String(key).toLowerCase())) {
+        clean.set(key, Array.isArray(value) ? value.join(', ') : String(value));
+      }
+    }
+  }
+  return clean;
+}
+
+function isAllowedDictionaryProxyUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    return ALLOWED_DICTIONARY_PROXY_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
+  ALLOWED_DICTIONARY_PROXY_HOSTS,
   DEFAULT_VOICE_SERVER_URL,
   getMimeTypeForPath,
+  isAllowedDictionaryProxyUrl,
   isProxiedApiPath,
   normalizeServerBaseUrl,
   resolveDistFilePath,
+  sanitizeProxyResponseHeaders,
 };

@@ -5,9 +5,11 @@ const path = require('path');
 const { app, BrowserWindow, Menu, net, protocol, screen, shell } = require('electron');
 const {
   getMimeTypeForPath,
+  isAllowedDictionaryProxyUrl,
   isProxiedApiPath,
   normalizeServerBaseUrl,
   resolveDistFilePath,
+  sanitizeProxyResponseHeaders,
 } = require('./protocolUtils.cjs');
 
 const APP_ORIGIN = 'lector://app';
@@ -190,7 +192,47 @@ function buildApplicationMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+async function handleDictProxy(request, parsedUrl) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  const targetUrl = parsedUrl.searchParams.get('url') || '';
+  if (!isAllowedDictionaryProxyUrl(targetUrl)) {
+    return new Response(JSON.stringify({ error: 'Disallowed proxy target' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  try {
+    const upstream = await net.fetch(targetUrl, {
+      method: request.method,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'LectorAI/1.0 (Academic Study Reader)',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: sanitizeProxyResponseHeaders(upstream.headers),
+    });
+  } catch {
+    return new Response(JSON.stringify({ error: 'Dictionary upstream unreachable' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+}
+
 async function handleApiProxy(request, parsedUrl) {
+  if (parsedUrl.pathname === '/api/dict-proxy') {
+    return handleDictProxy(request, parsedUrl);
+  }
+
   const targetUrl = `${voiceServerUrl}${parsedUrl.pathname}${parsedUrl.search}`;
   const headers = {};
   for (const headerName of SAFE_FORWARD_HEADERS) {
@@ -215,7 +257,14 @@ async function handleApiProxy(request, parsedUrl) {
   }
 
   try {
-    return await net.fetch(targetUrl, fetchOptions);
+    const upstream = await net.fetch(targetUrl, fetchOptions);
+    // net.fetch transparently decompresses gzip/br bodies, so strip content-encoding/
+    // content-length/transfer-encoding before returning into the Chromium renderer.
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: sanitizeProxyResponseHeaders(upstream.headers),
+    });
   } catch {
     return new Response(JSON.stringify({ error: 'Voice server unreachable' }), {
       status: 503,

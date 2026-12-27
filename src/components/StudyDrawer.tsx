@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   FileText,
+  Languages,
   ListTree,
   Loader2,
   Pencil,
@@ -18,6 +19,7 @@ import type {
   PageBookmark,
   PdfOutlineItem,
   ReaderTheme,
+  SavedWordEntry,
   StudyDocument,
 } from '../types/study';
 import { extractPdfOutline } from '../services/outlineUtils';
@@ -26,7 +28,7 @@ import { useEnvironment } from '../hooks/useEnvironment';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { shouldDismissSheetSwipe } from '../services/mobileReaderUtils';
 
-export type StudyDrawerTab = 'notes' | 'outline' | 'bookmarks';
+export type StudyDrawerTab = 'notes' | 'words' | 'outline' | 'bookmarks';
 
 export interface StudyDrawerProps {
   isOpen: boolean;
@@ -38,14 +40,20 @@ export interface StudyDrawerProps {
   readerTheme: ReaderTheme;
   highlights: HighlightAnnotation[];
   bookmarks: PageBookmark[];
+  savedWords: SavedWordEntry[];
+  readingTimeSlot?: React.ReactNode;
   onJumpToPage: (pageNumber: number, paragraphId?: string) => void;
+  onJumpToWord: (pageNumber: number, paragraphId: string, wordIdx: number) => void;
   onUpdateHighlightNote: (id: string, note?: string) => Promise<void> | void;
   onDeleteHighlight: (id: string) => Promise<void> | void;
+  onDeleteSavedWord: (id: string) => Promise<void> | void;
   onToggleBookmarkCurrentPage: () => void;
   onUpdateBookmarkLabel: (id: string, label?: string) => void;
   onDeleteBookmark: (id: string) => void;
   onExportNotesMarkdown: () => void;
   onCopyNotesMarkdown: () => void;
+  onExportWordsCsv: () => void;
+  onExportWordsMarkdown: () => void;
   disableEscapeClose?: boolean;
 }
 
@@ -61,20 +69,27 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
   readerTheme,
   highlights,
   bookmarks,
+  savedWords,
+  readingTimeSlot,
   onJumpToPage,
+  onJumpToWord,
   onUpdateHighlightNote,
   onDeleteHighlight,
+  onDeleteSavedWord,
   onToggleBookmarkCurrentPage,
   onUpdateBookmarkLabel,
   onDeleteBookmark,
   onExportNotesMarkdown,
   onCopyNotesMarkdown,
+  onExportWordsCsv,
+  onExportWordsMarkdown,
   disableEscapeClose = false,
 }) => {
   const env = useEnvironment();
   const isSepia = readerTheme === 'sepia';
 
   const [notesFilter, setNotesFilter] = useState('');
+  const [wordsFilter, setWordsFilter] = useState('');
   const [editingHighlightId, setEditingHighlightId] = useState<string | null>(
     null
   );
@@ -129,6 +144,40 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
       .sort((a, b) => a.pageNumber - b.pageNumber);
   }, [bookmarks, currentDocument.id]);
 
+  const docWords = useMemo(() => {
+    return savedWords
+      .filter((w) => w.documentId === currentDocument.id)
+      .slice()
+      .sort((a, b) => {
+        const ta = Date.parse(a.lookedUpAt || '') || 0;
+        const tb = Date.parse(b.lookedUpAt || '') || 0;
+        return tb - ta;
+      });
+  }, [savedWords, currentDocument.id]);
+
+  const filteredWords = useMemo(() => {
+    const q = wordsFilter.trim().toLowerCase();
+    if (!q) return docWords;
+    return docWords.filter((w) => {
+      const word = w.word.toLowerCase();
+      const meaning = w.meaning.toLowerCase();
+      const trans = (w.translationEquivalent ?? '').toLowerCase();
+      const pageStr = `p. ${w.pageNumber} page ${w.pageNumber}`;
+      return word.includes(q) || meaning.includes(q) || trans.includes(q) || pageStr.includes(q);
+    });
+  }, [docWords, wordsFilter]);
+
+  const docNotesCount = useMemo(
+    () => docHighlights.filter((h) => Boolean(h.note?.trim())).length,
+    [docHighlights]
+  );
+
+  const safeTotalPages = Math.max(1, currentDocument.pageCount || currentDocument.pages.length || 1);
+  const progressPct = Math.max(
+    0,
+    Math.min(100, Math.round((Math.min(currentPageNumber, safeTotalPages) / safeTotalPages) * 100))
+  );
+
   const isCurrentPageBookmarked = useMemo(
     () => docBookmarks.some((b) => b.pageNumber === currentPageNumber),
     [docBookmarks, currentPageNumber]
@@ -139,6 +188,7 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
   // Reset transient editing/filter state when switching documents
   useEffect(() => {
     setNotesFilter('');
+    setWordsFilter('');
     setEditingHighlightId(null);
     setEditingNoteDraft('');
     setEditingBookmarkId(null);
@@ -261,7 +311,7 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
       ? `fixed z-[48] w-[min(360px,78vw)] rounded-2xl shadow-2xl ${
           presence.isExiting ? 'lector-sidebar-exit-left' : 'lector-sidebar-enter'
         }`
-      : `fixed z-[48] w-[350px] max-w-[calc(100vw-1.5rem)] rounded-2xl shadow-2xl ${
+      : `fixed z-[48] w-[372px] max-w-[calc(100vw-1.5rem)] rounded-2xl shadow-2xl ${
           presence.isExiting ? 'lector-sidebar-exit-left' : 'lector-sidebar-enter'
         }`;
 
@@ -373,13 +423,19 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
       badge: docHighlights.length,
     },
     {
+      id: 'words',
+      label: 'Words',
+      icon: <Languages className="w-3.5 h-3.5 shrink-0" />,
+      badge: docWords.length,
+    },
+    {
       id: 'outline',
       label: 'Outline',
       icon: <ListTree className="w-3.5 h-3.5 shrink-0" />,
     },
     {
       id: 'bookmarks',
-      label: 'Bookmarks',
+      label: 'Marks',
       icon: <Bookmark className="w-3.5 h-3.5 shrink-0" />,
       badge: docBookmarks.length,
     },
@@ -462,11 +518,58 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
             </button>
           </div>
 
+          {/* Compact Reading Summary */}
+          <div
+            className={`rounded-xl border px-2.5 py-2 space-y-1.5 ${
+              isSepia
+                ? 'bg-[#FDF9F0]/90 border-[#E4D5B7]'
+                : 'bg-white/80 dark:bg-neutral-900/75 border-slate-200/80 dark:border-neutral-800'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold font-mono-num">
+                Page {Math.min(currentPageNumber, safeTotalPages)}/{safeTotalPages}{' '}
+                <span className={`font-normal ${mutedTextClass}`}>
+                  ({progressPct}%)
+                </span>
+              </span>
+              {readingTimeSlot && <div className="shrink-0">{readingTimeSlot}</div>}
+            </div>
+            <div
+              className={`h-1 rounded-full overflow-hidden ${
+                isSepia ? 'bg-[#E4D5B7]/80' : 'bg-slate-200/80 dark:bg-neutral-800'
+              }`}
+              aria-hidden="true"
+            >
+              <div
+                className="h-full w-full origin-left bg-sky-600 dark:bg-sky-400 transition-transform duration-300 ease-out"
+                style={{ transform: `scaleX(${Math.max(0.02, progressPct / 100)})` }}
+              />
+            </div>
+            <div className="grid grid-cols-4 gap-1 pt-0.5 text-center">
+              {[
+                { label: 'Highlights', value: docHighlights.length },
+                { label: 'Notes', value: docNotesCount },
+                { label: 'Marks', value: docBookmarks.length },
+                { label: 'Words', value: docWords.length },
+              ].map((stat) => (
+                <div key={stat.label} className="min-w-0">
+                  <div className="text-[11px] font-bold font-mono-num leading-tight">
+                    {stat.value}
+                  </div>
+                  <div className={`text-[9px] truncate ${mutedTextClass}`}>
+                    {stat.label}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Tab Bar with sliding GPU pill indicator */}
           <div
             role="tablist"
             aria-label="Study drawer sections"
-            className={`relative grid grid-cols-3 gap-1 p-1 rounded-xl ${
+            className={`relative grid grid-cols-4 gap-1 p-1 rounded-xl ${
               isSepia ? 'bg-[#EFE5CE]' : 'bg-slate-200/70 dark:bg-neutral-900'
             }`}
           >
@@ -475,7 +578,7 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
               style={{
                 transform: `translate3d(${Math.max(0, tabs.findIndex((t) => t.id === activeTab)) * 100}%, 0, 0)`,
               }}
-              className={`lector-segment-thumb pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-lg shadow-xs ${
+              className={`lector-segment-thumb pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/4)] rounded-lg shadow-xs ${
                 isSepia ? 'bg-[#FDF9F0]' : 'bg-white dark:bg-neutral-800'
               }`}
             />
@@ -488,9 +591,9 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onTabChange(tab.id)}
-                  className={`lector-press relative z-10 inline-flex items-center justify-center gap-1 px-1.5 ${
+                  className={`lector-press relative z-10 inline-flex items-center justify-center gap-1 px-1 ${
                     isTouch ? 'min-h-[40px]' : 'py-1.5'
-                  } rounded-lg text-[11px] font-semibold transition-colors cursor-pointer min-w-0 ${
+                  } rounded-lg text-[10.5px] font-semibold transition-colors cursor-pointer min-w-0 ${
                     active
                       ? isSepia
                         ? 'text-[#2F2418]'
@@ -504,7 +607,7 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
                   <span className="truncate">{tab.label}</span>
                   {typeof tab.badge === 'number' && tab.badge > 0 && (
                     <span
-                      className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none shrink-0 ${
+                      className={`hidden sm:inline-flex px-1 py-0.5 rounded-full text-[9px] font-mono leading-none shrink-0 ${
                         active
                           ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
                           : isSepia
@@ -567,10 +670,11 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
                     <FileText
                       className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
                     />
-                    <p className="text-xs font-semibold">No highlights yet</p>
+                    <p className="text-xs font-semibold">No highlights or notes yet</p>
                     <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
-                      Select text in the PDF to create yellow underlines and add
-                      margin notes.
+                      This tab gathers every yellow underline and margin note for
+                      this PDF. Select text or turn on Underline mode to save your
+                      first passage.
                     </p>
                   </div>
                 ) : filteredHighlights.length === 0 ? (
@@ -748,6 +852,158 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
             </>
           )}
 
+          {activeTab === 'words' && (
+            <>
+              {docWords.length > 4 && (
+                <div className={`px-3.5 py-2 border-b ${borderClass} shrink-0`}>
+                  <div className="relative">
+                    <Search
+                      className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${mutedTextClass}`}
+                    />
+                    <input
+                      type="text"
+                      value={wordsFilter}
+                      onChange={(e) => setWordsFilter(e.target.value)}
+                      placeholder="Filter looked-up words…"
+                      aria-label="Filter looked-up words"
+                      className={`w-full pl-8 pr-9 py-1.5 rounded-lg border ${
+                        isTouch ? 'text-base sm:text-xs min-h-[40px]' : 'text-xs'
+                      } outline-none transition-colors ${inputClass}`}
+                    />
+                    {wordsFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setWordsFilter('')}
+                        aria-label="Clear word filter"
+                        className={`lector-press ${
+                          isTouch
+                            ? 'min-w-[36px] min-h-[36px] inline-flex items-center justify-center right-0.5'
+                            : 'p-0.5 right-2'
+                        } rounded absolute top-1/2 -translate-y-1/2 cursor-pointer ${mutedTextClass} hover:opacity-80`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-2.5">
+                {docWords.length === 0 ? (
+                  <div className="py-10 px-4 text-center space-y-2">
+                    <Languages
+                      className={`w-8 h-8 mx-auto opacity-40 ${mutedTextClass}`}
+                    />
+                    <p className="text-xs font-semibold">No saved words yet</p>
+                    <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
+                      Every word you look up in the encyclopedia (by hovering with
+                      a mouse, pressing and holding, or tapping) is collected here
+                      for this document.
+                    </p>
+                  </div>
+                ) : filteredWords.length === 0 ? (
+                  <div className="py-8 text-center space-y-1">
+                    <p className="text-xs font-medium">No matching words</p>
+                    <p className={`text-[11px] ${mutedTextClass}`}>
+                      Try a different search term.
+                    </p>
+                  </div>
+                ) : (
+                  filteredWords.map((w) => {
+                    const showTranslation =
+                      Boolean(w.translationEquivalent) &&
+                      w.translationEquivalent!.toLowerCase() !== w.word.toLowerCase();
+                    return (
+                      <div
+                        key={w.id}
+                        className={`rounded-xl border p-2.5 space-y-1.5 transition-colors ${cardClass}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onJumpToWord(w.pageNumber, w.paragraphId, w.wordIdx)
+                            }
+                            className="lector-press-subtle text-left flex-1 min-w-0 cursor-pointer rounded-lg space-y-1"
+                          >
+                            <div className="flex items-center flex-wrap gap-1.5">
+                              <span className="font-display text-xs font-bold leading-snug break-words">
+                                {w.word}
+                              </span>
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-800 dark:text-sky-300">
+                                p. {w.pageNumber}
+                              </span>
+                              {w.partOfSpeech && (
+                                <span className={`text-[10px] ${mutedTextClass}`}>
+                                  {w.partOfSpeech}
+                                </span>
+                              )}
+                            </div>
+                            {showTranslation && (
+                              <p className="text-[11px] font-medium text-sky-700 dark:text-sky-400">
+                                tr: {w.translationEquivalent}
+                              </p>
+                            )}
+                            <p
+                              className={`text-[11px] leading-relaxed line-clamp-3 ${
+                                isSepia
+                                  ? 'text-[#4D3D2B]'
+                                  : 'text-neutral-700 dark:text-neutral-300'
+                              }`}
+                            >
+                              {w.meaning}
+                            </p>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-label={`Delete saved word ${w.word}`}
+                            title="Delete word"
+                            onClick={() => void onDeleteSavedWord(w.id)}
+                            className={`lector-press ${smallIconBtnCls} rounded-lg text-neutral-500 hover:text-rose-600 dark:text-neutral-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div
+                className={`px-3.5 py-2.5 border-t ${borderClass} ${subSurfaceClass} flex items-center gap-2 shrink-0`}
+              >
+                <button
+                  type="button"
+                  disabled={docWords.length === 0}
+                  onClick={onExportWordsCsv}
+                  className={`lector-press flex-1 inline-flex items-center justify-center gap-1.5 px-3 ${
+                    isTouch ? 'min-h-[42px]' : 'py-1.5'
+                  } rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-45 disabled:pointer-events-none text-white text-xs font-semibold transition-colors cursor-pointer`}
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Export (.csv)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={docWords.length === 0}
+                  onClick={onExportWordsMarkdown}
+                  className={`lector-press inline-flex items-center justify-center gap-1.5 px-3.5 ${
+                    isTouch ? 'min-h-[42px]' : 'py-1.5'
+                  } rounded-xl border text-xs font-medium disabled:opacity-45 disabled:pointer-events-none transition-colors cursor-pointer ${
+                    isSepia
+                      ? 'bg-[#FDF9F0] hover:bg-[#EFE5CE] border-[#D9C7A3] text-[#2F2418]'
+                      : 'bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span>.md</span>
+                </button>
+              </div>
+            </>
+          )}
+
           {activeTab === 'outline' && (
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               {outlineSource && (
@@ -790,8 +1046,9 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
                     />
                     <p className="text-xs font-semibold">No outline found</p>
                     <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
-                      This document doesn&apos;t include an embedded table of
-                      contents or detected section headings.
+                      Chapters and headings from the PDF appear here so you can
+                      jump around fast. This file has no embedded table of
+                      contents or detected headings.
                     </p>
                   </div>
                 ) : (
@@ -876,7 +1133,8 @@ export const StudyDrawer: React.FC<StudyDrawerProps> = ({
                     />
                     <p className="text-xs font-semibold">No bookmarks yet</p>
                     <p className={`text-[11px] leading-relaxed ${mutedTextClass}`}>
-                      Save your spot on important pages to jump back in one tap.
+                      Use the button above or the toolbar bookmark icon to save
+                      important pages and jump straight back to them.
                     </p>
                   </div>
                 ) : (
