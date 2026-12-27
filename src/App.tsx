@@ -80,6 +80,7 @@ import { FloatingSearchBar } from './components/FloatingSearchBar';
 import { ShortcutsOverviewDialog } from './components/ShortcutsOverviewDialog';
 import { StudyDrawer, StudyDrawerTab } from './components/StudyDrawer';
 import { SettingsModal } from './components/SettingsModal';
+import { InputDiagnosticsOverlay } from './components/InputDiagnosticsOverlay';
 import {
   ExportFallbackModal,
   ExportFallbackPayload,
@@ -4275,6 +4276,10 @@ export default function App() {
         readerTheme={readerTheme}
         onClose={() => setIsOverviewOpen(false)}
       />
+
+      {userSettings.inputDiagnosticsEnabled && (
+        <InputDiagnosticsOverlay readerTheme={readerTheme} />
+      )}
     </div>
   );
 }

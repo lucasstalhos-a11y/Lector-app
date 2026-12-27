@@ -847,35 +847,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h3 className={`text-[10px] font-semibold uppercase tracking-wider px-0.5 ${mutedCls}`}>
               About
             </h3>
-            <div className={`rounded-xl border p-3 flex items-center justify-between gap-3 ${groupCardCls}`}>
-              <div className="min-w-0">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold">
-                  <Sparkles className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span>Lector v{installedAppVersion}</span>
+            <div className={`rounded-xl border divide-y ${groupCardCls}`}>
+              <div className="p-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                    <Sparkles className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>Lector v{installedAppVersion}</span>
+                  </div>
+                  <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
+                    {PLATFORM_LABELS[updaterPlatform]}
+                  </p>
                 </div>
-                <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
-                  {PLATFORM_LABELS[updaterPlatform]}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={isCheckingUpdate}
-                onClick={onCheckForUpdates}
-                className={`lector-press inline-flex items-center justify-center gap-1.5 px-3 ${
-                  isTouch ? 'min-h-[40px]' : 'py-1.5'
-                } rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-60 transition-colors shrink-0 ${
-                  isSepia
-                    ? 'bg-[#FDF9F0] hover:bg-[#EFE5CE] border-[#D9C7A3] text-[#2F2418]'
-                    : 'bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
-                }`}
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ${
-                    isCheckingUpdate ? 'animate-spin' : ''
+                <button
+                  type="button"
+                  disabled={isCheckingUpdate}
+                  onClick={onCheckForUpdates}
+                  className={`lector-press inline-flex items-center justify-center gap-1.5 px-3 ${
+                    isTouch ? 'min-h-[40px]' : 'py-1.5'
+                  } rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-60 transition-colors shrink-0 ${
+                    isSepia
+                      ? 'bg-[#FDF9F0] hover:bg-[#EFE5CE] border-[#D9C7A3] text-[#2F2418]'
+                      : 'bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
                   }`}
-                />
-                <span>{isCheckingUpdate ? 'Checking…' : 'Check for updates'}</span>
-              </button>
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ${
+                      isCheckingUpdate ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>{isCheckingUpdate ? 'Checking…' : 'Check for updates'}</span>
+                </button>
+              </div>
+              <SwitchRow
+                label="Input diagnostics"
+                description="Show a small corner overlay with live mouse, touch, and hover counts"
+                checked={settings.inputDiagnosticsEnabled}
+                onChange={(next) =>
+                  onUpdateSettings({ inputDiagnosticsEnabled: next })
+                }
+                isSepia={isSepia}
+                isTouch={isTouch}
+              />
             </div>
           </section>
         </div>

@@ -186,3 +186,113 @@ export function computeHoverPrefetchDelayMs(hoverDelayMs: number): number {
   return Math.min(HOVER_PREFETCH_DELAY_MS, Math.max(120, Math.round(safeDelay * 0.4)));
 }
 
+export const NATIVE_HOVER_EVENT_NAME = 'lector:native-hover';
+export const NATIVE_HOVER_REAL_POINTER_SUPPRESSION_MS = 100;
+
+export type NativeHoverAction = 'enter' | 'move' | 'exit';
+
+export interface NativeHoverEventDetail {
+  x: number;
+  y: number;
+  action: NativeHoverAction;
+}
+
+export interface NativeHoverPointConversionParams {
+  rawX: number;
+  rawY: number;
+  viewOffsetX?: number;
+  viewOffsetY?: number;
+  density: number;
+}
+
+export interface CssPoint {
+  x: number;
+  y: number;
+}
+
+export interface NativeHoverAcceptParams {
+  action: NativeHoverAction;
+  hoverEnabled?: boolean;
+  nowMs?: number;
+  lastRealMousePointerMs?: number;
+  lastTouchMs?: number;
+  realPointerSuppressionMs?: number;
+  touchSuppressionMs?: number;
+}
+
+/**
+ * Converts native Android hover coordinates (screen-raw minus WebView offset, or
+ * view-local with offset 0) into CSS pixels using the display density.
+ */
+export function convertNativeHoverCoordsToCss(
+  params: NativeHoverPointConversionParams
+): CssPoint | null {
+  const viewOffsetX = params.viewOffsetX ?? 0;
+  const viewOffsetY = params.viewOffsetY ?? 0;
+  if (
+    !Number.isFinite(params.rawX) ||
+    !Number.isFinite(params.rawY) ||
+    !Number.isFinite(viewOffsetX) ||
+    !Number.isFinite(viewOffsetY)
+  ) {
+    return null;
+  }
+  const safeDensity =
+    Number.isFinite(params.density) && params.density > 0 ? params.density : 1;
+  return {
+    x: (params.rawX - viewOffsetX) / safeDensity,
+    y: (params.rawY - viewOffsetY) / safeDensity,
+  };
+}
+
+/**
+ * Decides whether a native hover bridge event (`lector:native-hover`) should be
+ * processed, suppressing it briefly after real mouse pointermove events (~100ms)
+ * so native and WebView hover don't fight, and after touch events (~650ms).
+ */
+export function shouldAcceptNativeHoverEvent(
+  params: NativeHoverAcceptParams
+): boolean {
+  if (params.hoverEnabled === false) return false;
+  const nowMs = params.nowMs ?? Date.now();
+  const lastRealMousePointerMs = params.lastRealMousePointerMs ?? 0;
+  const lastTouchMs = params.lastTouchMs ?? 0;
+  const realPointerSuppressionMs =
+    params.realPointerSuppressionMs ?? NATIVE_HOVER_REAL_POINTER_SUPPRESSION_MS;
+  const touchSuppressionMs =
+    params.touchSuppressionMs ?? TOUCH_MOUSE_COMPAT_SUPPRESSION_MS;
+
+  if (
+    lastRealMousePointerMs > 0 &&
+    nowMs - lastRealMousePointerMs < realPointerSuppressionMs
+  ) {
+    return false;
+  }
+  if (lastTouchMs > 0 && nowMs - lastTouchMs < touchSuppressionMs) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Parses a compact WebView / browser version string from navigator.userAgent.
+ */
+export function parseWebViewVersion(userAgent: string): string {
+  const ua = String(userAgent || '').trim();
+  if (!ua) return 'unknown';
+
+  const chromeMatch = ua.match(/\bChrome\/([\d.]+)/);
+  if (chromeMatch) {
+    const isWebView = /\bwv\b/.test(ua);
+    return isWebView ? `wv Chrome/${chromeMatch[1]}` : `Chrome/${chromeMatch[1]}`;
+  }
+  const electronMatch = ua.match(/\bElectron\/([\d.]+)/);
+  if (electronMatch) {
+    return `Electron/${electronMatch[1]}`;
+  }
+  const versionMatch = ua.match(/\bVersion\/([\d.]+)/);
+  if (versionMatch) {
+    return `Version/${versionMatch[1]}`;
+  }
+  return ua.slice(0, 48);
+}

@@ -46,8 +46,12 @@ import {
   stepFluidZoom,
 } from '../src/services/zoomReflowPolicy.ts';
 import {
-  shouldAcceptHoverEvent,
+  NATIVE_HOVER_REAL_POINTER_SUPPRESSION_MS,
   TOUCH_MOUSE_COMPAT_SUPPRESSION_MS,
+  convertNativeHoverCoordsToCss,
+  parseWebViewVersion,
+  shouldAcceptHoverEvent,
+  shouldAcceptNativeHoverEvent,
 } from '../src/services/hoverWordPolicy.ts';
 import {
   getMaxZoomForDevice,
@@ -5659,6 +5663,201 @@ test('v1.22 Boot Splash Controller: cold start duration, slow load wait, skip be
   });
   c5.notifyAppReady();
   assert.deepEqual(dismissed5, [true]);
+});
+
+test('v1.23 Native Hover Bridge: coordinate conversion, real-vs-native de-dupe, touch suppression, WebView version parsing, and inputDiagnosticsEnabled setting', () => {
+  // 1. Coordinate conversion: screen-raw minus WebView offset divided by density
+  assert.deepEqual(
+    convertNativeHoverCoordsToCss({
+      rawX: 560,
+      rawY: 460,
+      viewOffsetX: 40,
+      viewOffsetY: 60,
+      density: 2.0,
+    }),
+    { x: 260, y: 200 }
+  );
+  // Galaxy Tab S9 Ultra style fractional density (2.625)
+  const tabPoint = convertNativeHoverCoordsToCss({
+    rawX: 1050,
+    rawY: 787.5,
+    viewOffsetX: 0,
+    viewOffsetY: 0,
+    density: 2.625,
+  });
+  assert.ok(tabPoint);
+  assert.equal(tabPoint.x, 400);
+  assert.equal(tabPoint.y, 300);
+
+  // View-local coordinates with density 3.0
+  assert.deepEqual(
+    convertNativeHoverCoordsToCss({
+      rawX: 900,
+      rawY: 300,
+      density: 3.0,
+    }),
+    { x: 300, y: 100 }
+  );
+
+  // Zero / negative / NaN density safely falls back to 1
+  assert.deepEqual(
+    convertNativeHoverCoordsToCss({ rawX: 120, rawY: 240, density: 0 }),
+    { x: 120, y: 240 }
+  );
+  assert.deepEqual(
+    convertNativeHoverCoordsToCss({ rawX: 120, rawY: 240, density: -2 }),
+    { x: 120, y: 240 }
+  );
+  assert.deepEqual(
+    convertNativeHoverCoordsToCss({ rawX: 120, rawY: 240, density: Number.NaN }),
+    { x: 120, y: 240 }
+  );
+
+  // Non-finite coordinates return null
+  assert.equal(
+    convertNativeHoverCoordsToCss({ rawX: Number.NaN, rawY: 100, density: 2 }),
+    null
+  );
+  assert.equal(
+    convertNativeHoverCoordsToCss({ rawX: 100, rawY: Number.POSITIVE_INFINITY, density: 2 }),
+    null
+  );
+  assert.equal(
+    convertNativeHoverCoordsToCss({ rawX: 100, rawY: 100, viewOffsetX: Number.NaN, density: 2 }),
+    null
+  );
+
+  // 2. Real-vs-native hover de-dupe & touch suppression
+  const now = 50_000;
+  assert.equal(
+    shouldAcceptNativeHoverEvent({ action: 'enter', hoverEnabled: true, nowMs: now }),
+    true
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({ action: 'move', hoverEnabled: true, nowMs: now }),
+    true
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({ action: 'exit', hoverEnabled: true, nowMs: now }),
+    true
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({ action: 'move', hoverEnabled: false, nowMs: now }),
+    false
+  );
+
+  // Suppressed for 100ms after a real mouse pointermove event
+  assert.equal(NATIVE_HOVER_REAL_POINTER_SUPPRESSION_MS, 100);
+  assert.equal(
+    shouldAcceptNativeHoverEvent({
+      action: 'move',
+      hoverEnabled: true,
+      nowMs: now,
+      lastRealMousePointerMs: now,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({
+      action: 'move',
+      hoverEnabled: true,
+      nowMs: now,
+      lastRealMousePointerMs: now - 50,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({
+      action: 'move',
+      hoverEnabled: true,
+      nowMs: now,
+      lastRealMousePointerMs: now - 99,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({
+      action: 'move',
+      hoverEnabled: true,
+      nowMs: now,
+      lastRealMousePointerMs: now - 100,
+    }),
+    true
+  );
+
+  // Suppressed for 650ms after any touch event
+  assert.equal(
+    shouldAcceptNativeHoverEvent({
+      action: 'enter',
+      hoverEnabled: true,
+      nowMs: now,
+      lastTouchMs: now - 100,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({
+      action: 'move',
+      hoverEnabled: true,
+      nowMs: now,
+      lastTouchMs: now - (TOUCH_MOUSE_COMPAT_SUPPRESSION_MS - 1),
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptNativeHoverEvent({
+      action: 'move',
+      hoverEnabled: true,
+      nowMs: now,
+      lastTouchMs: now - TOUCH_MOUSE_COMPAT_SUPPRESSION_MS,
+    }),
+    true
+  );
+
+  // 3. Native events forwarded as kind='pointer', pointerType='mouse', buttons=0 are never
+  // blocked by legacy mouse rules or the 40ms pointer de-dupe in shouldAcceptHoverEvent.
+  assert.equal(
+    shouldAcceptHoverEvent({
+      kind: 'pointer',
+      pointerType: 'mouse',
+      buttons: 0,
+      hoverEnabled: true,
+      nowMs: now,
+      lastPointerHoverMs: now - 5,
+      lastTouchMs: now - 100,
+    }),
+    true
+  );
+
+  // 4. WebView version parser
+  assert.equal(
+    parseWebViewVersion(
+      'Mozilla/5.0 (Linux; Android 14; SM-X910 Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Safari/537.36'
+    ),
+    'wv Chrome/131.0.6778.200'
+  );
+  assert.equal(
+    parseWebViewVersion(
+      'Mozilla/5.0 (Linux; Android 14; SM-X910) AppleWebKit/537.36 Chrome/131.0.6778.200 Safari/537.36'
+    ),
+    'Chrome/131.0.6778.200'
+  );
+  assert.equal(
+    parseWebViewVersion('Mozilla/5.0 Electron/45.8.2 Safari/537.36'),
+    'Electron/45.8.2'
+  );
+  assert.equal(parseWebViewVersion(''), 'unknown');
+
+  // 5. inputDiagnosticsEnabled user setting defaults to false and sanitizes cleanly
+  assert.equal(DEFAULT_USER_SETTINGS.inputDiagnosticsEnabled, false);
+  assert.equal(
+    sanitizeUserSettings({ inputDiagnosticsEnabled: true }).inputDiagnosticsEnabled,
+    true
+  );
+  assert.equal(
+    sanitizeUserSettings({ inputDiagnosticsEnabled: 'yes' }).inputDiagnosticsEnabled,
+    false
+  );
 });
 
 

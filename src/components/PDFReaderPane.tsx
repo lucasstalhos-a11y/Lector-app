@@ -66,11 +66,14 @@ import {
   cancelPrefetchWordDefinition,
   cleanWordToken,
 } from './WordDefinitionSidebar';
+import { notifyHoverPanelOpened } from './InputDiagnosticsOverlay';
 import {
   HOVER_ENCYCLOPEDIA_DELAY_MS,
   HOVER_POINTER_MOVE_DEADZONE_PX,
+  NATIVE_HOVER_EVENT_NAME,
   TOUCH_HOLD_ENCYCLOPEDIA_DELAY_MS,
   TOUCH_HOLD_MOVE_TOLERANCE_PX,
+  NativeHoverEventDetail,
   WordSidebarMode,
   computeHoverPrefetchDelayMs,
   hasPointerMovedPastDeadzone,
@@ -78,6 +81,7 @@ import {
   isHoverableWordToken,
   resolveWordSpanFromTarget,
   shouldAcceptHoverEvent,
+  shouldAcceptNativeHoverEvent,
   shouldDismissSidebarOnPointerMove,
   shouldKeepHoverForSameWord,
 } from '../services/hoverWordPolicy';
@@ -103,6 +107,7 @@ import {
   computeSafeCanvasRenderDimensions,
 } from '../services/sliderUtils';
 import {
+  isNativeMobileShell,
   registerReaderMediaSessionActions,
   setReadingWakeLock,
   updateReaderMediaSession,
@@ -1788,6 +1793,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
   autoScrollWhileReadingRef.current = autoScrollWhileReading;
   const lastTouchEventMsRef = useRef<number>(0);
   const lastHoverPointerEventMsRef = useRef<number>(0);
+  const lastRealMousePointerEventMsRef = useRef<number>(0);
   const effectiveReflowFontBasePx =
     typeof reflowFontSizePx === 'number' && Number.isFinite(reflowFontSizePx)
       ? reflowFontSizePx
@@ -4590,6 +4596,7 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
           wordIdx,
           sentenceContext: paraInfo.text,
         });
+        notifyHoverPanelOpened();
       }, hoverDelay);
     },
     [cancelHoverDwell]
@@ -4998,6 +5005,73 @@ export const PDFReaderPane = React.memo<PDFReaderPaneProps>(({
       window.removeEventListener('blur', onWindowBlur);
     };
   }, [isHoverWordPreview, dismissHoverSidebar]);
+
+  // Native Android hover bridge: receive hover enter/move/exit events dispatched directly
+  // from MainActivity when the WebView does not pass mouse/stylus hover events through.
+  useEffect(() => {
+    if (!isNativeMobileShell()) return;
+
+    const onRealPointerMove = (ev: PointerEvent) => {
+      if (ev.pointerType === 'mouse') {
+        lastRealMousePointerEventMsRef.current = Date.now();
+      }
+    };
+    const onNativeTouch = () => {
+      lastTouchEventMsRef.current = Date.now();
+    };
+    const onNativeHover = (ev: Event) => {
+      const detail = (ev as CustomEvent<NativeHoverEventDetail>).detail;
+      if (
+        !detail ||
+        (detail.action !== 'enter' &&
+          detail.action !== 'move' &&
+          detail.action !== 'exit')
+      ) {
+        return;
+      }
+      if (
+        !shouldAcceptNativeHoverEvent({
+          action: detail.action,
+          hoverEnabled: hoverLookupEnabledRef.current,
+          nowMs: Date.now(),
+          lastRealMousePointerMs: lastRealMousePointerEventMsRef.current,
+          lastTouchMs: lastTouchEventMsRef.current,
+        })
+      ) {
+        return;
+      }
+      if (detail.action === 'exit') {
+        dismissHoverSidebar();
+        return;
+      }
+      if (!Number.isFinite(detail.x) || !Number.isFinite(detail.y)) {
+        return;
+      }
+      const target = document.elementFromPoint(detail.x, detail.y);
+      handleHoverMoveAt(target, detail.x, detail.y, 0, 'pointer', 'mouse');
+    };
+
+    window.addEventListener('pointermove', onRealPointerMove, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener('touchstart', onNativeTouch, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener('touchend', onNativeTouch, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener(NATIVE_HOVER_EVENT_NAME, onNativeHover);
+
+    return () => {
+      window.removeEventListener('pointermove', onRealPointerMove, true);
+      window.removeEventListener('touchstart', onNativeTouch, true);
+      window.removeEventListener('touchend', onNativeTouch, true);
+      window.removeEventListener(NATIVE_HOVER_EVENT_NAME, onNativeHover);
+    };
+  }, [handleHoverMoveAt, dismissHoverSidebar]);
 
   const currentDocumentRef = useRef(currentDocument);
   currentDocumentRef.current = currentDocument;

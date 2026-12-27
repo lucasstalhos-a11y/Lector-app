@@ -19,6 +19,7 @@ export interface LectorUserSettings {
   hoverDelayMs: number;
   touchHoldDelayMs: number;
   showBootAnimation: boolean;
+  inputDiagnosticsEnabled: boolean;
 }
 
 export const USER_SETTINGS_STORAGE_KEY = 'lector_user_settings_v1';
@@ -36,6 +37,7 @@ export const DEFAULT_USER_SETTINGS: LectorUserSettings = {
   hoverDelayMs: DEFAULT_HOVER_ENCYCLOPEDIA_DELAY_MS,
   touchHoldDelayMs: DEFAULT_TOUCH_HOLD_DELAY_MS,
   showBootAnimation: true,
+  inputDiagnosticsEnabled: false,
 };
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -98,6 +100,11 @@ export function sanitizeUserSettings(raw: unknown): LectorUserSettings {
       ? obj.showBootAnimation
       : DEFAULT_USER_SETTINGS.showBootAnimation;
 
+  const inputDiagnosticsEnabled =
+    typeof obj.inputDiagnosticsEnabled === 'boolean'
+      ? obj.inputDiagnosticsEnabled
+      : DEFAULT_USER_SETTINGS.inputDiagnosticsEnabled;
+
   return {
     reflowFontSizePx,
     reflowLineSpacing,
@@ -107,6 +114,7 @@ export function sanitizeUserSettings(raw: unknown): LectorUserSettings {
     hoverDelayMs,
     touchHoldDelayMs,
     showBootAnimation,
+    inputDiagnosticsEnabled,
   };
 }
 

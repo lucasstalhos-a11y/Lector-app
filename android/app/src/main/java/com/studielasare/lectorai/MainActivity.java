@@ -4,6 +4,9 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
@@ -20,11 +23,39 @@ import com.getcapacitor.WebViewListener;
 import java.util.Locale;
 
 public class MainActivity extends BridgeActivity {
+    private static final long HOVER_FRAME_THROTTLE_MS = 16L;
+
     private int lastInsetTopPx = 0;
     private int lastInsetRightPx = 0;
     private int lastInsetBottomPx = 0;
     private int lastInsetLeftPx = 0;
     private boolean insetListenerAttached = false;
+
+    private final int[] webViewScreenLoc = new int[2];
+    private long lastHoverSentUptimeMs = 0L;
+    private long lastSeenHoverEventTimeMs = -1L;
+    private int lastSeenHoverEventAction = -1;
+    private boolean lastSeenHoverFromViewLocal = false;
+    private boolean hasPendingHoverMove = false;
+    private float pendingHoverCssX = 0f;
+    private float pendingHoverCssY = 0f;
+    private WebView pendingHoverWebView = null;
+    private final Runnable flushPendingHoverMoveRunnable = () -> {
+        if (!hasPendingHoverMove) {
+            return;
+        }
+        WebView targetWebView = pendingHoverWebView;
+        if (targetWebView == null && getBridge() != null) {
+            targetWebView = getBridge().getWebView();
+        }
+        float x = pendingHoverCssX;
+        float y = pendingHoverCssY;
+        hasPendingHoverMove = false;
+        pendingHoverWebView = null;
+        if (targetWebView != null) {
+            dispatchNativeHoverJs(targetWebView, x, y, "move");
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -40,6 +71,13 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         enableEdgeToEdgeDisplay();
         configureWebViewForReader();
+    }
+
+    @Override
+    public void onPause() {
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        cancelPendingHoverMove(webView);
+        super.onPause();
     }
 
     @Override
@@ -62,23 +100,148 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent ev) {
-        if (super.dispatchGenericMotionEvent(ev)) {
-            return true;
-        }
-        if (ev != null) {
-            int action = ev.getActionMasked();
-            if (
-                action == MotionEvent.ACTION_HOVER_ENTER ||
-                action == MotionEvent.ACTION_HOVER_MOVE ||
-                action == MotionEvent.ACTION_HOVER_EXIT
-            ) {
-                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                if (webView != null) {
-                    return webView.dispatchGenericMotionEvent(ev) || webView.onHoverEvent(ev);
-                }
+        if (isHoverPointerEvent(ev) && getBridge() != null) {
+            WebView webView = getBridge().getWebView();
+            if (webView != null) {
+                handleNativeHoverEvent(webView, ev, false);
             }
         }
+        return super.dispatchGenericMotionEvent(ev);
+    }
+
+    private boolean isHoverPointerEvent(MotionEvent ev) {
+        if (ev == null) {
+            return false;
+        }
+        int action = ev.getActionMasked();
+        if (
+            action != MotionEvent.ACTION_HOVER_ENTER &&
+            action != MotionEvent.ACTION_HOVER_MOVE &&
+            action != MotionEvent.ACTION_HOVER_EXIT
+        ) {
+            return false;
+        }
+        boolean fromPointerSource =
+            ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            ev.isFromSource(InputDevice.SOURCE_STYLUS) ||
+            ev.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE));
+        if (fromPointerSource) {
+            return true;
+        }
+        if (ev.getPointerCount() > 0) {
+            int toolType = ev.getToolType(0);
+            return (
+                toolType == MotionEvent.TOOL_TYPE_MOUSE ||
+                toolType == MotionEvent.TOOL_TYPE_STYLUS ||
+                toolType == MotionEvent.TOOL_TYPE_ERASER
+            );
+        }
         return false;
+    }
+
+    private void cancelPendingHoverMove(WebView webView) {
+        hasPendingHoverMove = false;
+        if (pendingHoverWebView != null) {
+            pendingHoverWebView.removeCallbacks(flushPendingHoverMoveRunnable);
+            pendingHoverWebView = null;
+        }
+        if (webView != null) {
+            webView.removeCallbacks(flushPendingHoverMoveRunnable);
+        }
+    }
+
+    private void handleNativeHoverEvent(WebView webView, MotionEvent ev, boolean isViewLocal) {
+        if (webView == null || ev == null) {
+            return;
+        }
+        int action = ev.getActionMasked();
+        long eventTime = ev.getEventTime();
+        // De-duplicate the immediate dispatchGenericMotionEvent -> OnHoverListener pair for the same event.
+        if (
+            isViewLocal &&
+            !lastSeenHoverFromViewLocal &&
+            eventTime == lastSeenHoverEventTimeMs &&
+            action == lastSeenHoverEventAction
+        ) {
+            return;
+        }
+        lastSeenHoverEventTimeMs = eventTime;
+        lastSeenHoverEventAction = action;
+        lastSeenHoverFromViewLocal = isViewLocal;
+
+        float localX;
+        float localY;
+        if (isViewLocal) {
+            localX = ev.getX();
+            localY = ev.getY();
+        } else {
+            webView.getLocationOnScreen(webViewScreenLoc);
+            localX = ev.getRawX() - webViewScreenLoc[0];
+            localY = ev.getRawY() - webViewScreenLoc[1];
+        }
+
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0f) {
+            density = 1f;
+        }
+        float cssX = localX / density;
+        float cssY = localY / density;
+        if (!Float.isFinite(cssX) || !Float.isFinite(cssY)) {
+            return;
+        }
+
+        if (action == MotionEvent.ACTION_HOVER_EXIT) {
+            cancelPendingHoverMove(webView);
+            dispatchNativeHoverJs(webView, cssX, cssY, "exit");
+            return;
+        }
+        if (action == MotionEvent.ACTION_HOVER_ENTER) {
+            cancelPendingHoverMove(webView);
+            dispatchNativeHoverJs(webView, cssX, cssY, "enter");
+            return;
+        }
+
+        long nowUptimeMs = SystemClock.uptimeMillis();
+        long elapsedMs = nowUptimeMs - lastHoverSentUptimeMs;
+        if (elapsedMs >= HOVER_FRAME_THROTTLE_MS || lastHoverSentUptimeMs == 0L) {
+            cancelPendingHoverMove(webView);
+            dispatchNativeHoverJs(webView, cssX, cssY, "move");
+        } else {
+            pendingHoverCssX = cssX;
+            pendingHoverCssY = cssY;
+            pendingHoverWebView = webView;
+            if (!hasPendingHoverMove) {
+                hasPendingHoverMove = true;
+                long delayMs = Math.max(1L, HOVER_FRAME_THROTTLE_MS - elapsedMs);
+                webView.postDelayed(flushPendingHoverMoveRunnable, delayMs);
+            }
+        }
+    }
+
+    private void dispatchNativeHoverJs(WebView webView, float cssX, float cssY, String actionName) {
+        if (webView == null) {
+            return;
+        }
+        lastHoverSentUptimeMs = SystemClock.uptimeMillis();
+        final String js = String.format(
+            Locale.US,
+            "(function(){window.dispatchEvent(new CustomEvent('lector:native-hover',{detail:{x:%.2f,y:%.2f,action:'%s'}}));})();",
+            cssX,
+            cssY,
+            actionName
+        );
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            webView.evaluateJavascript(js, null);
+        } else if (getBridge() != null) {
+            getBridge().executeOnMainThread(() -> {
+                WebView currentWebView = getBridge() != null ? getBridge().getWebView() : null;
+                if (currentWebView != null) {
+                    currentWebView.evaluateJavascript(js, null);
+                }
+            });
+        }
     }
 
     private void configureWebViewForReader() {
@@ -92,6 +255,12 @@ public class MainActivity extends BridgeActivity {
             }
             webView.setFocusable(true);
             webView.setFocusableInTouchMode(true);
+            webView.setOnHoverListener((v, event) -> {
+                if (isHoverPointerEvent(event)) {
+                    handleNativeHoverEvent(webView, event, true);
+                }
+                return false;
+            });
             WebSettings settings = webView.getSettings();
             // Let Lector handle adaptive pinch-to-zoom and text wrapping without WebView interference
             settings.setSupportZoom(false);
