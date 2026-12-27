@@ -30,10 +30,12 @@ import {
   getVerifiedInstantExplanation,
   buildInstantRichWordExplanation,
 } from '../src/services/wordLexicon.ts';
+import fs from 'node:fs';
 import {
-  INITIAL_DOCUMENTS,
-  INITIAL_GLOSSARY,
-} from '../src/data/demoDocuments.ts';
+  isLegacyDemoDocumentId,
+  resolveStartupDocumentSelection,
+} from '../src/services/db.ts';
+import type { StudyDocument } from '../src/types/study.ts';
 import { detectEnvironmentFromSignals } from '../src/services/environmentDetector.ts';
 import {
   pageHasExtractableText,
@@ -42,6 +44,75 @@ import {
   buildReflowCssVars,
   stepFluidZoom,
 } from '../src/services/zoomReflowPolicy.ts';
+
+const TEST_FIXTURE_DOCUMENTS: StudyDocument[] = [
+  {
+    id: 'doc-fixture-physio',
+    title: 'Människans Fysiologi & Kognitiva Processer',
+    fileName: 'Manniskans_Fysiologi_Kompendium_v4.pdf',
+    author: 'Prof. Karin Lindström',
+    courseCode: 'PDF',
+    addedAt: '2026-11-08T09:15:00.000Z',
+    lastOpenedAt: '2026-11-10T05:30:00.000Z',
+    pageCount: 2,
+    syncStatus: 'cached_offline',
+    workspaceFolder: 'StudieLäsare AI Workspace',
+    pages: [
+      {
+        pageNumber: 1,
+        title: 'Kapitel 1: Syretransport & Bohreffekten',
+        paragraphs: [
+          {
+            id: 'p1-1',
+            text: '1.1 Hemoglobinets syrebindning',
+            isHeading: true,
+          },
+          {
+            id: 'p1-2',
+            text: 'Bohreffekten beskriver hur ett sänkt pH-värde minskar hemoglobinets affinitet för syre.',
+          },
+        ],
+        ocrText:
+          'TABELL 1.1: P50-värde stiger vid pH 7,20 (högerförskjutning enligt Christian Bohr).',
+        isOcrScanned: true,
+      },
+      {
+        pageNumber: 2,
+        title: 'Kapitel 2: Synaptisk Plasticitet',
+        paragraphs: [
+          {
+            id: 'p2-1',
+            text: 'Långtidspotentiering (LTP) i hippocampus.',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'doc-fixture-ml',
+    title: 'Tillämpad Maskininlärning',
+    fileName: 'Maskininlarning_Transformers.pdf',
+    author: 'Docent Erik Sjöberg',
+    courseCode: 'PDF',
+    addedAt: '2026-11-02T14:20:00.000Z',
+    lastOpenedAt: '2026-11-09T18:10:00.000Z',
+    pageCount: 1,
+    syncStatus: 'synced',
+    workspaceFolder: 'StudieLäsare AI Workspace',
+    pages: [
+      {
+        pageNumber: 1,
+        title: 'Self-Attention',
+        paragraphs: [
+          {
+            id: 'ml1-1',
+            text: 'Transformer-modellen bearbetar sekvenser av tokens parallellt.',
+          },
+        ],
+      },
+    ],
+  },
+];
 
 test('TTS Citation Detection: identifies APA, IEEE, Harvard, MLA & Swedish legal citations while preserving non-citations', () => {
   // Academic citations should return true
@@ -135,9 +206,9 @@ test('Search Engine: finds exact, fuzzy, OCR, and annotation matches across docu
   const sampleHighlights = [
     {
       id: 'hl-test-1',
-      documentId: INITIAL_DOCUMENTS[0].id,
+      documentId: TEST_FIXTURE_DOCUMENTS[0].id,
       pageNumber: 1,
-      paragraphId: INITIAL_DOCUMENTS[0].pages[0].paragraphs[0].id,
+      paragraphId: TEST_FIXTURE_DOCUMENTS[0].pages[0].paragraphs[0].id,
       selectedText: 'sigmoidal mättnadskurva',
       note: 'Viktig tentamensfråga om kooperativitet',
       color: 'yellow' as const,
@@ -147,14 +218,14 @@ test('Search Engine: finds exact, fuzzy, OCR, and annotation matches across docu
 
   // 1. Exact & fuzzy body text search
   const exactResults = executeAdvancedSearch(
-    INITIAL_DOCUMENTS,
+    TEST_FIXTURE_DOCUMENTS,
     sampleHighlights,
     {
       query: 'Bohr-effekten',
       fuzzyMode: true,
       maxDistance: 1,
       scope: 'all',
-      currentDocumentId: INITIAL_DOCUMENTS[0].id,
+      currentDocumentId: TEST_FIXTURE_DOCUMENTS[0].id,
       fileNameFilter: '',
       dateRange: 'all',
       includeText: true,
@@ -164,18 +235,18 @@ test('Search Engine: finds exact, fuzzy, OCR, and annotation matches across docu
     }
   );
   assert.ok(exactResults.length > 0, 'Expected matches for Bohr-effekten');
-  assert.equal(exactResults[0].documentId, 'doc-physio-2026');
+  assert.equal(exactResults[0].documentId, TEST_FIXTURE_DOCUMENTS[0].id);
 
   // 2. OCR search on scanned diagram text
   const ocrResults = executeAdvancedSearch(
-    INITIAL_DOCUMENTS,
+    TEST_FIXTURE_DOCUMENTS,
     sampleHighlights,
     {
       query: 'högerförskjutning',
       fuzzyMode: true,
       maxDistance: 1,
       scope: 'all',
-      currentDocumentId: INITIAL_DOCUMENTS[0].id,
+      currentDocumentId: TEST_FIXTURE_DOCUMENTS[0].id,
       fileNameFilter: '',
       dateRange: 'all',
       includeText: false,
@@ -189,14 +260,14 @@ test('Search Engine: finds exact, fuzzy, OCR, and annotation matches across docu
 
   // 3. Highlight annotation search
   const annotationResults = executeAdvancedSearch(
-    INITIAL_DOCUMENTS,
+    TEST_FIXTURE_DOCUMENTS,
     sampleHighlights,
     {
       query: 'tentamensfråga',
       fuzzyMode: true,
       maxDistance: 1,
       scope: 'all',
-      currentDocumentId: INITIAL_DOCUMENTS[0].id,
+      currentDocumentId: TEST_FIXTURE_DOCUMENTS[0].id,
       fileNameFilter: '',
       dateRange: 'all',
       includeText: false,
@@ -262,21 +333,65 @@ test('Word Lexicon: detects word language, infers lemma/POS, and builds complete
   assert.ok(fallback.examples.every((ex) => ex.length > 10));
 });
 
-test('Demo Documents & Glossary: initial study data has valid pages, paragraphs, and bilingual glossary terms', () => {
-  assert.ok(INITIAL_DOCUMENTS.length >= 2);
-  for (const doc of INITIAL_DOCUMENTS) {
-    assert.ok(doc.pages.length > 0);
-    assert.equal(doc.pageCount, doc.pages.length);
-    for (const page of doc.pages) {
-      assert.ok(page.paragraphs.length > 0);
-    }
-  }
-  assert.ok(INITIAL_GLOSSARY.length >= 3);
+test('Startup Document Selection & Demo Removal: restores saved document/page without demo fallback and handles empty first-run library', () => {
+  // Bundled demo file must no longer exist in src/data
+  assert.equal(
+    fs.existsSync(path.resolve('src/data/demoDocuments.ts')),
+    false,
+    'src/data/demoDocuments.ts should be removed'
+  );
+
+  // Legacy demo IDs are recognized for upgrade cleanup while user IDs are preserved
+  assert.equal(isLegacyDemoDocumentId('doc-physio-2026'), true);
+  assert.equal(isLegacyDemoDocumentId('doc-ml-2026'), true);
+  assert.equal(isLegacyDemoDocumentId('doc-1735000000000-ab12c'), false);
+  assert.equal(isLegacyDemoDocumentId(null), false);
+
+  // Empty first-time user library resolves cleanly to null (no demo document)
+  assert.deepEqual(
+    resolveStartupDocumentSelection([], 'doc-physio-2026', 3),
+    { documentId: null, pageNumber: 1 }
+  );
+
+  // Restores the exact last-opened user document and clamps page safely
+  const docsWithMultiPage: StudyDocument[] = [
+    {
+      ...TEST_FIXTURE_DOCUMENTS[0],
+      id: 'doc-older',
+      pageCount: 2,
+      lastOpenedAt: '2026-11-01T10:00:00.000Z',
+    },
+    {
+      ...TEST_FIXTURE_DOCUMENTS[1],
+      id: 'doc-active-session',
+      pageCount: 12,
+      lastOpenedAt: '2026-11-05T10:00:00.000Z',
+    },
+  ];
+
+  assert.deepEqual(
+    resolveStartupDocumentSelection(docsWithMultiPage, 'doc-active-session', 7),
+    { documentId: 'doc-active-session', pageNumber: 7 }
+  );
+  assert.deepEqual(
+    resolveStartupDocumentSelection(docsWithMultiPage, 'doc-active-session', 99),
+    { documentId: 'doc-active-session', pageNumber: 12 }
+  );
+
+  // If saved ID was deleted or was a legacy demo ID, picks the most recently opened user document at page 1
+  assert.deepEqual(
+    resolveStartupDocumentSelection(docsWithMultiPage, 'doc-physio-2026', 4),
+    { documentId: 'doc-active-session', pageNumber: 1 }
+  );
+  assert.deepEqual(
+    resolveStartupDocumentSelection(docsWithMultiPage, null, null),
+    { documentId: 'doc-active-session', pageNumber: 1 }
+  );
 });
 
 test('Sequential Word Search: finds every individual occurrence in reading order with exact token indices', () => {
   const testDoc = {
-    ...INITIAL_DOCUMENTS[0],
+    ...TEST_FIXTURE_DOCUMENTS[0],
     id: 'doc-seq-search-test',
     pageCount: 2,
     pages: [
@@ -1333,7 +1448,7 @@ test('Local Markdown Notes Export: buildStudyNotesMarkdown formats highlights, n
   const { buildStudyNotesMarkdown } = await import(
     '../src/services/localExport.ts'
   );
-  const sampleDoc = INITIAL_DOCUMENTS[0];
+  const sampleDoc = TEST_FIXTURE_DOCUMENTS[0];
 
   const emptyMd = buildStudyNotesMarkdown(sampleDoc, []);
   assert.ok(emptyMd.includes(`# ${sampleDoc.title}`));
@@ -3841,7 +3956,7 @@ test('Outline Utils: extracts nested PDF outlines with resilience, caps depth, c
   );
 
   const sampleDoc = {
-    ...INITIAL_DOCUMENTS[0],
+    ...TEST_FIXTURE_DOCUMENTS[0],
     id: 'doc-outline-test',
     pageCount: 5,
     pages: [
@@ -4063,7 +4178,7 @@ test('Local Export: sanitizes filenames, downloads on desktop, cascades mobile s
     folderName: 'Workspace',
     exportedAt: '2026-12-22T10:00:00.000Z',
     version: '1.0.0',
-    documents: [INITIAL_DOCUMENTS[0]],
+    documents: [TEST_FIXTURE_DOCUMENTS[0]],
     highlights: [],
     flashcards: [],
     glossary: [],
@@ -4071,7 +4186,7 @@ test('Local Export: sanitizes filenames, downloads on desktop, cascades mobile s
     bookmarks: [
       {
         id: 'bm-j1',
-        documentId: INITIAL_DOCUMENTS[0].id,
+        documentId: TEST_FIXTURE_DOCUMENTS[0].id,
         pageNumber: 1,
         label: 'Start',
         createdAt: '2026-12-22T09:59:00.000Z',

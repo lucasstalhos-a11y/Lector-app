@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw, Trash2 } from 'lucide-react';
 import { clearStudyDatabase } from '../services/db';
+import { dismissBootSplash } from '../services/bootSplash';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -43,6 +44,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
+    dismissBootSplash(true);
     console.error('Lector ErrorBoundary caught error:', error, errorInfo);
   }
 

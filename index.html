@@ -180,9 +180,156 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400..600&display=swap" rel="stylesheet">
+    <style>
+      #lector-boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background-color: #ffffff;
+        color: #0f172a;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+        opacity: 1;
+        transform: scale3d(1, 1, 1);
+        transition:
+          opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+          transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+        will-change: opacity, transform;
+      }
+      html[data-theme="dark"] #lector-boot-splash {
+        background-color: #000000;
+        color: #f8fafc;
+      }
+      html[data-theme="sepia"] #lector-boot-splash {
+        background-color: #f4eedc;
+        color: #2f2418;
+      }
+      #lector-boot-splash.lector-boot-splash--exit {
+        opacity: 0;
+        transform: scale3d(1.015, 1.015, 1);
+        pointer-events: none;
+      }
+      .lector-boot-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+        animation: lector-boot-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+      }
+      .lector-boot-mark {
+        width: 48px;
+        height: 48px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, #0f172a 0%, #0c4a6e 55%, #0284c7 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 10px 26px -10px rgba(2, 132, 199, 0.45);
+      }
+      html[data-theme="dark"] .lector-boot-mark {
+        box-shadow: 0 10px 28px -8px rgba(56, 189, 248, 0.28);
+      }
+      .lector-boot-hl {
+        animation: lector-boot-pulse 1.3s ease-in-out infinite;
+      }
+      .lector-boot-title {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        line-height: 1;
+      }
+      .lector-boot-track {
+        width: 88px;
+        height: 3px;
+        border-radius: 9999px;
+        background-color: rgba(15, 23, 42, 0.1);
+        overflow: hidden;
+      }
+      html[data-theme="dark"] .lector-boot-track {
+        background-color: rgba(255, 255, 255, 0.14);
+      }
+      html[data-theme="sepia"] .lector-boot-track {
+        background-color: rgba(94, 71, 45, 0.16);
+      }
+      .lector-boot-bar {
+        width: 42%;
+        height: 100%;
+        border-radius: 9999px;
+        background-color: #0284c7;
+        transform: translate3d(-100%, 0, 0);
+        animation: lector-boot-slide 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        will-change: transform;
+      }
+      html[data-theme="dark"] .lector-boot-bar {
+        background-color: #38bdf8;
+      }
+      html[data-theme="sepia"] .lector-boot-bar {
+        background-color: #0369a1;
+      }
+      @keyframes lector-boot-enter {
+        from {
+          opacity: 0;
+          transform: translate3d(0, 6px, 0) scale3d(0.97, 0.97, 1);
+        }
+        to {
+          opacity: 1;
+          transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+        }
+      }
+      @keyframes lector-boot-slide {
+        0% {
+          transform: translate3d(-110%, 0, 0);
+        }
+        100% {
+          transform: translate3d(260%, 0, 0);
+        }
+      }
+      @keyframes lector-boot-pulse {
+        0%, 100% {
+          opacity: 0.72;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #lector-boot-splash {
+          transition: none;
+        }
+        .lector-boot-card,
+        .lector-boot-hl,
+        .lector-boot-bar {
+          animation: none;
+        }
+        .lector-boot-bar {
+          width: 55%;
+          transform: translate3d(40%, 0, 0);
+        }
+      }
+    </style>
   </head>
   <body class="bg-white text-black dark:bg-black dark:text-white antialiased selection:bg-amber-200 selection:text-black">
     <div id="root"></div>
+    <div id="lector-boot-splash" role="status" aria-live="polite" aria-label="Loading Lector">
+      <div class="lector-boot-card">
+        <div class="lector-boot-mark" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+            <rect x="4.5" y="3" width="19" height="22" rx="3.5" fill="#ffffff" />
+            <rect x="7.5" y="7.5" width="9.5" height="2" rx="1" fill="#0f172a" opacity="0.82" />
+            <rect x="7.5" y="11.2" width="13" height="1.6" rx="0.8" fill="#475569" opacity="0.45" />
+            <rect class="lector-boot-hl" x="7" y="14.2" width="14" height="3.4" rx="1.2" fill="#fde047" />
+            <rect x="8" y="15.1" width="9.5" height="1.6" rx="0.8" fill="#09090b" opacity="0.85" />
+            <rect x="7.5" y="19.3" width="11" height="1.6" rx="0.8" fill="#475569" opacity="0.4" />
+          </svg>
+        </div>
+        <span class="lector-boot-title">Lector</span>
+        <div class="lector-boot-track" aria-hidden="true">
+          <div class="lector-boot-bar"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -43,11 +43,8 @@ import {
   SupportedDocLang,
 } from './types/study';
 import {
-  INITIAL_DOCUMENTS,
-  INITIAL_HIGHLIGHTS,
-} from './data/demoDocuments';
-import {
   initializeStudyDatabase,
+  resolveStartupDocumentSelection,
   saveDocumentToDb,
   saveDocumentsToDb,
   deleteDocumentFromDb,
@@ -56,6 +53,8 @@ import {
   exportWorkspaceBundle,
   importWorkspaceBundle,
 } from './services/db';
+import { dismissBootSplash } from './services/bootSplash';
+import { EmptyLibraryPrompt } from './components/EmptyLibraryPrompt';
 import {
   CURRENT_PDF_LAYOUT_VERSION,
   parseUploadedPdfFile,
@@ -187,27 +186,11 @@ const SessionReadingTimer = memo(function SessionReadingTimer({
 });
 
 export default function App() {
-  const [documents, setDocuments] = useState<StudyDocument[]>(INITIAL_DOCUMENTS);
-  const [currentDocId, setCurrentDocId] = useState<string>(() => {
-    try {
-      return (
-        localStorage.getItem('studielasare_current_doc_id') ||
-        INITIAL_DOCUMENTS[0].id
-      );
-    } catch {
-      return INITIAL_DOCUMENTS[0].id;
-    }
-  });
-  const [currentPageNumber, setCurrentPageNumber] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem('studielasare_current_page'));
-      return Number.isFinite(saved) && saved >= 1 ? saved : 1;
-    } catch {
-      return 1;
-    }
-  });
-  const [highlights, setHighlights] =
-    useState<HighlightAnnotation[]>(INITIAL_HIGHLIGHTS);
+  const [isLibraryReady, setIsLibraryReady] = useState<boolean>(false);
+  const [documents, setDocuments] = useState<StudyDocument[]>([]);
+  const [currentDocId, setCurrentDocId] = useState<string | null>(null);
+  const [currentPageNumber, setCurrentPageNumber] = useState<number>(1);
+  const [highlights, setHighlights] = useState<HighlightAnnotation[]>([]);
 
   const [readerTheme, setReaderTheme] = useState<ReaderTheme>(() => {
     try {
@@ -453,17 +436,37 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    let savedDocId: string | null = null;
+    let savedPageNumber: number | null = null;
+    try {
+      savedDocId = localStorage.getItem('studielasare_current_doc_id');
+      const rawPage = Number(localStorage.getItem('studielasare_current_page'));
+      if (Number.isFinite(rawPage) && rawPage >= 1) {
+        savedPageNumber = rawPage;
+      }
+    } catch {}
+
     initializeStudyDatabase()
       .then((data) => {
         if (cancelled) return;
-        if (data.documents.length > 0) {
-          setDocuments(data.documents);
-          setCurrentDocId((prevId) =>
-            data.documents.some((d) => d.id === prevId)
-              ? prevId
-              : data.documents[0].id
-          );
+        const selection = resolveStartupDocumentSelection(
+          data.documents,
+          savedDocId,
+          savedPageNumber
+        );
+        setDocuments(data.documents);
+        setHighlights(data.highlights);
+        setCurrentDocId(selection.documentId);
+        setCurrentPageNumber(selection.pageNumber);
+        if (selection.documentId && selection.pageNumber > 1) {
+          setPageJumpRequest({
+            pageNumber: selection.pageNumber,
+            seq: 1,
+          });
+        }
+        setIsLibraryReady(true);
 
+        if (data.documents.length > 0) {
           // Automatically upgrade any already-uploaded PDFs in IndexedDB to the latest
           // 2-page reading-order & corner page-number layout engine without re-uploading.
           const stalePdfs = data.documents.filter(
@@ -499,15 +502,25 @@ export default function App() {
             })();
           }
         }
-        setHighlights(data.highlights);
       })
       .catch((err) => {
         console.error('IndexedDB init error:', err);
+        if (!cancelled) {
+          setIsLibraryReady(true);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isLibraryReady) return;
+    const rafId = window.requestAnimationFrame(() => {
+      dismissBootSplash();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isLibraryReady]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -540,14 +553,20 @@ export default function App() {
   }, [readerTheme]);
 
   useEffect(() => {
+    if (!isLibraryReady) return;
     try {
-      localStorage.setItem('studielasare_current_doc_id', currentDocId);
-      localStorage.setItem(
-        'studielasare_current_page',
-        String(currentPageNumber)
-      );
+      if (currentDocId) {
+        localStorage.setItem('studielasare_current_doc_id', currentDocId);
+        localStorage.setItem(
+          'studielasare_current_page',
+          String(currentPageNumber)
+        );
+      } else {
+        localStorage.removeItem('studielasare_current_doc_id');
+        localStorage.removeItem('studielasare_current_page');
+      }
     } catch {}
-  }, [currentDocId, currentPageNumber]);
+  }, [isLibraryReady, currentDocId, currentPageNumber]);
 
   useEffect(() => {
     try {
@@ -654,9 +673,23 @@ export default function App() {
     });
   }, []);
 
+  const currentDocument = useMemo<StudyDocument | null>(() => {
+    if (documents.length === 0) return null;
+    if (currentDocId) {
+      const found = documents.find((d) => d.id === currentDocId);
+      if (found) return found;
+    }
+    return documents[0] || null;
+  }, [documents, currentDocId]);
+
+  const hasCurrentDocument = currentDocument !== null;
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        if (!hasCurrentDocument) {
+          return;
+        }
         if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
           e.preventDefault();
           setZoom((prev) => stepZoomLevel(prev, 1));
@@ -677,6 +710,9 @@ export default function App() {
         (e.metaKey || e.ctrlKey) &&
         (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')
       ) {
+        if (!hasCurrentDocument) {
+          return;
+        }
         e.preventDefault();
         setIsImmersiveMode(false);
         setIsOverviewOpen(false);
@@ -762,6 +798,7 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    hasCurrentDocument,
     isSearchBarOpen,
     isStudyDrawerOpen,
     exportFallbackPayload,
@@ -775,23 +812,17 @@ export default function App() {
     libraryQuery,
   ]);
 
-  const currentDocument = useMemo(() => {
-    return (
-      documents.find((d) => d.id === currentDocId) ||
-      documents[0] ||
-      INITIAL_DOCUMENTS[0]
-    );
-  }, [documents, currentDocId]);
-
   useEffect(() => {
+    if (!isLibraryReady || !currentDocument) return;
     const maxPage = Math.max(1, currentDocument.pageCount);
     setCurrentPageNumber((prev) => {
       const clamped = Math.max(1, Math.min(maxPage, prev));
       return clamped === prev ? prev : clamped;
     });
-  }, [currentDocument.id, currentDocument.pageCount]);
+  }, [isLibraryReady, currentDocument?.id, currentDocument?.pageCount]);
 
   useEffect(() => {
+    if (!currentDocument) return;
     const activeId = currentDocument.id;
     const tick = () => {
       if (
@@ -805,9 +836,10 @@ export default function App() {
     };
     const intervalId = window.setInterval(tick, 1000);
     return () => window.clearInterval(intervalId);
-  }, [currentDocument.id]);
+  }, [currentDocument?.id]);
 
   const currentPage = useMemo(() => {
+    if (!currentDocument) return FALLBACK_EMPTY_PAGE;
     return (
       currentDocument.pages.find((p) => p.pageNumber === currentPageNumber) ||
       currentDocument.pages[0] ||
@@ -827,36 +859,49 @@ export default function App() {
   }, [folders, documents]);
 
   const currentDocHighlightsCount = useMemo(
-    () => highlights.filter((h) => h.documentId === currentDocument.id).length,
-    [highlights, currentDocument.id]
+    () =>
+      currentDocument
+        ? highlights.filter((h) => h.documentId === currentDocument.id).length
+        : 0,
+    [highlights, currentDocument]
   );
 
   const currentDocBookmarksCount = useMemo(
-    () => bookmarks.filter((b) => b.documentId === currentDocument.id).length,
-    [bookmarks, currentDocument.id]
+    () =>
+      currentDocument
+        ? bookmarks.filter((b) => b.documentId === currentDocument.id).length
+        : 0,
+    [bookmarks, currentDocument]
   );
 
   const isCurrentPageBookmarked = useMemo(
     () =>
-      bookmarks.some(
-        (b) =>
-          b.documentId === currentDocument.id &&
-          b.pageNumber === currentPage.pageNumber
-      ),
-    [bookmarks, currentDocument.id, currentPage.pageNumber]
+      currentDocument
+        ? bookmarks.some(
+            (b) =>
+              b.documentId === currentDocument.id &&
+              b.pageNumber === currentPage.pageNumber
+          )
+        : false,
+    [bookmarks, currentDocument, currentPage.pageNumber]
   );
 
   const docHasExactPdfPages = useMemo(
     () =>
-      currentDocument.pages.some((p) =>
-        Boolean(p.hasExactLayout && p.pageWidth && p.pageHeight)
-      ),
-    [currentDocument.pages]
+      currentDocument
+        ? currentDocument.pages.some((p) =>
+            Boolean(p.hasExactLayout && p.pageWidth && p.pageHeight)
+          )
+        : false,
+    [currentDocument]
   );
 
   const docHasReflowableText = useMemo(
-    () => currentDocument.pages.some((p) => pageHasExtractableText(p.paragraphs)),
-    [currentDocument.pages]
+    () =>
+      currentDocument
+        ? currentDocument.pages.some((p) => pageHasExtractableText(p.paragraphs))
+        : false,
+    [currentDocument]
   );
 
   const canTogglePdfViewMode = docHasExactPdfPages && docHasReflowableText;
@@ -1016,6 +1061,7 @@ export default function App() {
   };
 
   const handleToggleBookmarkCurrentPage = useCallback(() => {
+    if (!currentDocument) return;
     const snippet = extractPageBookmarkSnippet(currentPage);
     const result = togglePageBookmark(bookmarksRef.current, {
       documentId: currentDocument.id,
@@ -1028,7 +1074,7 @@ export default function App() {
         ? `Bookmarked page ${currentPage.pageNumber}.`
         : `Removed bookmark for page ${currentPage.pageNumber}.`
     );
-  }, [currentDocument.id, currentPage, showToast]);
+  }, [currentDocument, currentPage, showToast]);
 
   const handleUpdateBookmarkLabel = useCallback(
     (id: string, label?: string) => {
@@ -1046,6 +1092,7 @@ export default function App() {
   );
 
   const handleExportNotesMarkdown = useCallback(async () => {
+    if (!currentDocument) return;
     const markdown = buildStudyNotesMarkdown(currentDocument, highlights);
     const filename = `${currentDocument.title}-notes.md`;
     const title = `${currentDocument.title} — Study Notes`;
@@ -1088,6 +1135,7 @@ export default function App() {
   ]);
 
   const handleCopyNotesMarkdown = useCallback(async () => {
+    if (!currentDocument) return;
     const markdown = buildStudyNotesMarkdown(currentDocument, highlights);
     const filename = `${currentDocument.title}-notes.md`;
     const title = `${currentDocument.title} — Study Notes`;
@@ -1221,10 +1269,6 @@ export default function App() {
   );
 
   const handleDeleteDocument = async (docId: string) => {
-    if (documents.length <= 1) {
-      showToast('At least one document must remain in your library.');
-      return;
-    }
     const toDelete = documents.find((d) => d.id === docId);
     deletedDocIdsRef.current.add(docId);
     await deleteDocumentFromDb(docId);
@@ -1235,9 +1279,19 @@ export default function App() {
     setHighlights((prev) => prev.filter((h) => h.documentId !== docId));
     setBookmarks((prev) => removeBookmarksForDocument(prev, docId));
 
-    if (currentDocId === docId && updated.length > 0) {
-      setCurrentDocId(updated[0].id);
-      setCurrentPageNumber(1);
+    if (currentDocId === docId) {
+      if (updated.length > 0) {
+        setCurrentDocId(updated[0].id);
+        setCurrentPageNumber(1);
+      } else {
+        setCurrentDocId(null);
+        setCurrentPageNumber(1);
+        setIsDocMenuOpen(false);
+        setIsSearchBarOpen(false);
+        setActiveSearchTarget(null);
+        setIsStudyDrawerOpen(false);
+        setIsImmersiveMode(false);
+      }
     }
     if (renamingDocId === docId) {
       setRenamingDocId(null);
@@ -1366,6 +1420,11 @@ export default function App() {
       charStart?: number,
       charEnd?: number
     ): Promise<HighlightAnnotation> => {
+      const docId = currentDocument?.id;
+      if (!docId) {
+        throw new Error('No active document available for highlighting.');
+      }
+
       const cleanNote =
         note && note.trim() && note.trim() !== 'Yellow Underline'
           ? note.trim()
@@ -1373,7 +1432,7 @@ export default function App() {
 
       const existing = highlightsRef.current.find(
         (h) =>
-          h.documentId === currentDocument.id &&
+          h.documentId === docId &&
           h.pageNumber === pageNumber &&
           h.paragraphId === paragraphId &&
           ((typeof charStart === 'number' &&
@@ -1392,7 +1451,7 @@ export default function App() {
           }
         : {
             id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            documentId: currentDocument.id,
+            documentId: docId,
             pageNumber,
             paragraphId,
             selectedText,
@@ -1407,7 +1466,7 @@ export default function App() {
       setHighlights((prev) => [hl, ...prev.filter((item) => item.id !== hl.id)]);
       return hl;
     },
-    [currentDocument.id]
+    [currentDocument?.id]
   );
 
   const handleUpdateHighlightNote = useCallback(
@@ -1476,7 +1535,7 @@ export default function App() {
   const isSepia = readerTheme === 'sepia';
 
   const renderDocumentCard = (doc: StudyDocument) => {
-    const isCurrent = doc.id === currentDocument.id;
+    const isCurrent = doc.id === currentDocument?.id;
     const isConfirmingDelete = confirmDeleteDocId === doc.id;
     const isMoving = movingDocId === doc.id;
     const isRenaming = renamingDocId === doc.id;
@@ -1675,19 +1734,13 @@ export default function App() {
                 {/* Delete document */}
                 <button
                   type="button"
-                  disabled={documents.length <= 1}
                   onClick={() => {
-                    if (documents.length <= 1) return;
                     setMovingDocId(null);
                     setConfirmDeleteDocId(isConfirmingDelete ? null : doc.id);
                   }}
                   aria-label={`Delete ${doc.title}`}
-                  title={
-                    documents.length <= 1
-                      ? 'At least one PDF must remain in the library'
-                      : 'Delete PDF from library'
-                  }
-                  className={`lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                  title="Delete PDF from library"
+                  className={`lector-press min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                     isConfirmingDelete
                       ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
                       : 'text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50'
@@ -1817,6 +1870,19 @@ export default function App() {
     }
   };
 
+  if (!isLibraryReady) {
+    return (
+      <div
+        aria-busy="true"
+        className={`h-full min-h-[100dvh] w-full overflow-hidden ${
+          readerTheme === 'sepia'
+            ? 'bg-[#F4EEDC] text-[#2F2418]'
+            : 'bg-white dark:bg-black text-black dark:text-white'
+        }`}
+      />
+    );
+  }
+
   return (
     <div
       onDragEnter={handleWindowDragEnter}
@@ -1911,7 +1977,11 @@ export default function App() {
               type="button"
               aria-expanded={isDocMenuOpen}
               aria-haspopup="dialog"
-              aria-label={`Library — current PDF: ${currentDocument.title}`}
+              aria-label={
+                currentDocument
+                  ? `Library — current PDF: ${currentDocument.title}`
+                  : 'Library — no PDFs yet'
+              }
               onClick={() => {
                 setToolsDragY(0);
                 setIsToolsMenuOpen(false);
@@ -1927,147 +1997,159 @@ export default function App() {
                   ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-900 dark:text-sky-200'
                   : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] text-sky-600 dark:text-sky-400'
               }`}
-              title={`Library (${currentDocument.title})`}
+              title={
+                currentDocument
+                  ? `Library (${currentDocument.title})`
+                  : 'Library'
+              }
             >
               <BookOpen className="w-4 h-4 shrink-0" />
             </button>
 
-            {/* 2. Direct Inline Page Jumper */}
-            <div
-              title="Jump directly to page"
-              className={`inline-flex items-center px-2 ${
-                isCompactLandscape ? 'min-w-[44px] h-9' : 'min-w-[44px] h-10'
-              } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0 font-mono-num focus-within:ring-2 focus-within:ring-sky-500/60`}
-            >
-              <select
-                aria-label="Jump to page"
-                value={currentPageNumber}
-                onMouseDown={() => {
-                  if (isSearchBarOpen) {
-                    setIsSearchBarOpen(false);
-                    setActiveSearchTarget(null);
-                  }
-                }}
-                onChange={(e) => {
-                  const targetPage = parseInt(e.target.value, 10);
-                  if (Number.isFinite(targetPage)) {
-                    setIsSearchBarOpen(false);
-                    setActiveSearchTarget(null);
-                    setCurrentPageNumber(targetPage);
-                    setPageJumpRequest((prev) => ({
-                      pageNumber: targetPage,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }));
-                  }
-                }}
-                className="lector-compact-select font-semibold bg-transparent text-sky-800 dark:text-sky-300 focus:outline-none cursor-pointer"
-              >
-                {currentDocument.pages.map((p) => (
-                  <option
-                    key={p.pageNumber}
-                    value={p.pageNumber}
-                    className="bg-white dark:bg-black text-black dark:text-white"
-                  >
-                    {p.pageNumber}/{currentDocument.pageCount}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Optional 1-tap Wrap / Original PDF Toggle (shown on PDFs with extractable text) */}
-            {canTogglePdfViewMode && (
-              <button
-                type="button"
-                aria-pressed={isCurrentDocWrapped}
-                aria-label={
-                  isCurrentDocWrapped
-                    ? 'Adaptive text wrap active — switch to original PDF layout'
-                    : 'Original PDF layout active — switch to adaptive wrapped text'
-                }
-                onClick={handleTogglePdfViewMode}
-                title={
-                  isCurrentDocWrapped
-                    ? 'Adaptive text wrap (wraps to screen on zoom) — tap for Original PDF'
-                    : 'Original PDF layout — tap for Adaptive text wrap'
-                }
-                className={`lector-press inline-flex items-center justify-center ${
-                  isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
-                } rounded-xl border transition-colors shrink-0 cursor-pointer ${
-                  isCurrentDocWrapped
-                    ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-800 dark:text-sky-200'
-                    : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 text-neutral-700 dark:text-neutral-200'
-                }`}
-              >
-                {isCurrentDocWrapped ? (
-                  <WrapText className="w-4 h-4 shrink-0" />
-                ) : (
-                  <FileText className="w-4 h-4 shrink-0" />
-                )}
-              </button>
-            )}
-
-            {/* 3. Study Drawer (Notes, Outline, Bookmarks) */}
-            <button
-              type="button"
-              aria-expanded={isStudyDrawerOpen}
-              aria-label={`Study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
-              onClick={() => {
-                setToolsDragY(0);
-                setIsDocMenuOpen(false);
-                setIsToolsMenuOpen(false);
-                setIsSearchBarOpen(false);
-                setIsOverviewOpen(false);
-                setActiveSearchTarget(null);
-                setIsStudyDrawerOpen((prev) => !prev);
-              }}
-              className={`lector-press relative inline-flex items-center justify-center ${
-                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
-              } rounded-xl transition-colors shrink-0 cursor-pointer ${
-                isStudyDrawerOpen
-                  ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 border border-sky-500/40'
-                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-700 dark:text-neutral-200'
-              }`}
-              title="Study Drawer (Notes, Outline & Bookmarks)"
-            >
-              <NotebookText className="w-4 h-4 shrink-0" />
-              {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1 right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-sky-600 text-white text-[9px] font-bold leading-[15px] text-center"
+            {currentDocument ? (
+              <>
+                {/* 2. Direct Inline Page Jumper */}
+                <div
+                  title="Jump directly to page"
+                  className={`inline-flex items-center px-2 ${
+                    isCompactLandscape ? 'min-w-[44px] h-9' : 'min-w-[44px] h-10'
+                  } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0 font-mono-num focus-within:ring-2 focus-within:ring-sky-500/60`}
                 >
-                  {currentDocHighlightsCount + currentDocBookmarksCount > 99
-                    ? '99+'
-                    : currentDocHighlightsCount + currentDocBookmarksCount}
-                </span>
-              )}
-            </button>
+                  <select
+                    aria-label="Jump to page"
+                    value={currentPageNumber}
+                    onMouseDown={() => {
+                      if (isSearchBarOpen) {
+                        setIsSearchBarOpen(false);
+                        setActiveSearchTarget(null);
+                      }
+                    }}
+                    onChange={(e) => {
+                      const targetPage = parseInt(e.target.value, 10);
+                      if (Number.isFinite(targetPage)) {
+                        setIsSearchBarOpen(false);
+                        setActiveSearchTarget(null);
+                        setCurrentPageNumber(targetPage);
+                        setPageJumpRequest((prev) => ({
+                          pageNumber: targetPage,
+                          seq: (prev?.seq ?? 0) + 1,
+                        }));
+                      }
+                    }}
+                    className="lector-compact-select font-semibold bg-transparent text-sky-800 dark:text-sky-300 focus:outline-none cursor-pointer"
+                  >
+                    {currentDocument.pages.map((p) => (
+                      <option
+                        key={p.pageNumber}
+                        value={p.pageNumber}
+                        className="bg-white dark:bg-black text-black dark:text-white"
+                      >
+                        {p.pageNumber}/{currentDocument.pageCount}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {/* 4. Search */}
-            <button
-              type="button"
-              aria-pressed={isSearchBarOpen}
-              aria-label="Search in document"
-              onClick={() => {
-                setToolsDragY(0);
-                setIsToolsMenuOpen(false);
-                setIsDocMenuOpen(false);
-                setIsStudyDrawerOpen(false);
-                setIsSearchBarOpen((prev) => {
-                  if (prev) setActiveSearchTarget(null);
-                  return !prev;
-                });
-              }}
-              className={`lector-press inline-flex items-center justify-center ${
-                isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
-              } rounded-xl transition-colors shrink-0 cursor-pointer ${
-                isSearchBarOpen
-                  ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200'
-                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100'
-              }`}
-              title="Search in PDF"
-            >
-              <Search className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-            </button>
+                {/* Optional 1-tap Wrap / Original PDF Toggle (shown on PDFs with extractable text) */}
+                {canTogglePdfViewMode && (
+                  <button
+                    type="button"
+                    aria-pressed={isCurrentDocWrapped}
+                    aria-label={
+                      isCurrentDocWrapped
+                        ? 'Adaptive text wrap active — switch to original PDF layout'
+                        : 'Original PDF layout active — switch to adaptive wrapped text'
+                    }
+                    onClick={handleTogglePdfViewMode}
+                    title={
+                      isCurrentDocWrapped
+                        ? 'Adaptive text wrap (wraps to screen on zoom) — tap for Original PDF'
+                        : 'Original PDF layout — tap for Adaptive text wrap'
+                    }
+                    className={`lector-press inline-flex items-center justify-center ${
+                      isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
+                    } rounded-xl border transition-colors shrink-0 cursor-pointer ${
+                      isCurrentDocWrapped
+                        ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 text-sky-800 dark:text-sky-200'
+                        : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12 text-neutral-700 dark:text-neutral-200'
+                    }`}
+                  >
+                    {isCurrentDocWrapped ? (
+                      <WrapText className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <FileText className="w-4 h-4 shrink-0" />
+                    )}
+                  </button>
+                )}
+
+                {/* 3. Study Drawer (Notes, Outline, Bookmarks) */}
+                <button
+                  type="button"
+                  aria-expanded={isStudyDrawerOpen}
+                  aria-label={`Study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
+                  onClick={() => {
+                    setToolsDragY(0);
+                    setIsDocMenuOpen(false);
+                    setIsToolsMenuOpen(false);
+                    setIsSearchBarOpen(false);
+                    setIsOverviewOpen(false);
+                    setActiveSearchTarget(null);
+                    setIsStudyDrawerOpen((prev) => !prev);
+                  }}
+                  className={`lector-press relative inline-flex items-center justify-center ${
+                    isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
+                  } rounded-xl transition-colors shrink-0 cursor-pointer ${
+                    isStudyDrawerOpen
+                      ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 border border-sky-500/40'
+                      : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-700 dark:text-neutral-200'
+                  }`}
+                  title="Study Drawer (Notes, Outline & Bookmarks)"
+                >
+                  <NotebookText className="w-4 h-4 shrink-0" />
+                  {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-sky-600 text-white text-[9px] font-bold leading-[15px] text-center"
+                    >
+                      {currentDocHighlightsCount + currentDocBookmarksCount > 99
+                        ? '99+'
+                        : currentDocHighlightsCount + currentDocBookmarksCount}
+                    </span>
+                  )}
+                </button>
+
+                {/* 4. Search */}
+                <button
+                  type="button"
+                  aria-pressed={isSearchBarOpen}
+                  aria-label="Search in document"
+                  onClick={() => {
+                    setToolsDragY(0);
+                    setIsToolsMenuOpen(false);
+                    setIsDocMenuOpen(false);
+                    setIsStudyDrawerOpen(false);
+                    setIsSearchBarOpen((prev) => {
+                      if (prev) setActiveSearchTarget(null);
+                      return !prev;
+                    });
+                  }}
+                  className={`lector-press inline-flex items-center justify-center ${
+                    isCompactLandscape ? 'min-w-[40px] h-9' : 'min-w-[40px] h-10'
+                  } rounded-xl transition-colors shrink-0 cursor-pointer ${
+                    isSearchBarOpen
+                      ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200'
+                      : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100'
+                  }`}
+                  title="Search in PDF"
+                >
+                  <Search className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                </button>
+              </>
+            ) : (
+              <span className="font-display text-sm font-bold tracking-tight text-black dark:text-white select-none px-2">
+                Lector
+              </span>
+            )}
 
             {/* Optional Offline badge when offline */}
             {!isOnline && (
@@ -2106,7 +2188,7 @@ export default function App() {
             >
               <span className="font-reader font-bold leading-none">Aa</span>
               <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-              {(underlineMode || isCurrentPageBookmarked || zoom !== 100) && (
+              {currentDocument && (underlineMode || isCurrentPageBookmarked || zoom !== 100) && (
                 <span
                   aria-hidden="true"
                   className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400"
@@ -2149,7 +2231,11 @@ export default function App() {
                     ? 'min-h-[38px] py-1.5'
                     : 'py-1.5'
               } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 transition-colors text-left cursor-pointer shrink-0`}
-              title={`Manage PDFs & folders (${currentDocument.title})`}
+              title={
+                currentDocument
+                  ? `Manage PDFs & folders (${currentDocument.title})`
+                  : 'Open library, backup restore & updates'
+              }
             >
               <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
               <span
@@ -2159,16 +2245,18 @@ export default function App() {
                     : 'max-w-[90px] lg:max-w-[110px] xl:max-w-[140px] 2xl:max-w-[200px]'
                 }`}
               >
-                {currentDocument.title}
+                {currentDocument ? currentDocument.title : 'Library'}
               </span>
-              <span
-                title={`${currentDocument.pageCount} pages in this PDF`}
-                className="hidden xl:inline-flex items-center text-[11px] font-mono-num font-semibold text-sky-800 dark:text-sky-300 px-1.5 py-0.5 rounded-md bg-white/75 dark:bg-white/10 border border-sky-300/60 dark:border-sky-400/25 shrink-0 whitespace-nowrap"
-              >
-                <span>{currentDocument.pageCount}</span>
-                <span className="hidden 2xl:inline">&nbsp;pages</span>
-                <span className="2xl:hidden">p</span>
-              </span>
+              {currentDocument && (
+                <span
+                  title={`${currentDocument.pageCount} pages in this PDF`}
+                  className="hidden xl:inline-flex items-center text-[11px] font-mono-num font-semibold text-sky-800 dark:text-sky-300 px-1.5 py-0.5 rounded-md bg-white/75 dark:bg-white/10 border border-sky-300/60 dark:border-sky-400/25 shrink-0 whitespace-nowrap"
+                >
+                  <span>{currentDocument.pageCount}</span>
+                  <span className="hidden 2xl:inline">&nbsp;pages</span>
+                  <span className="2xl:hidden">p</span>
+                </span>
+              )}
               <ChevronDown
                 className={`w-3.5 h-3.5 text-neutral-600 dark:text-neutral-300 transition-transform duration-200 shrink-0 ${
                   isDocMenuOpen ? 'rotate-180' : ''
@@ -2176,134 +2264,138 @@ export default function App() {
               />
             </button>
 
-            {/* Direct Page Jumper (Page X of Y) */}
-            <div
-              title="Jump directly to page"
-              className={`flex items-center gap-0.5 px-1.5 ${
-                isCompactTopBar
-                  ? 'min-h-[36px] py-1'
-                  : env.isTablet
-                    ? 'min-h-[38px] py-1.5'
-                    : 'py-1.5'
-              } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0 font-mono-num focus-within:ring-2 focus-within:ring-sky-500/60`}
-            >
-              <select
-                aria-label="Jump to page"
-                value={currentPageNumber}
-                onMouseDown={() => {
-                  if (isSearchBarOpen) {
-                    setIsSearchBarOpen(false);
-                    setActiveSearchTarget(null);
-                  }
-                }}
-                onChange={(e) => {
-                  const targetPage = parseInt(e.target.value, 10);
-                  if (Number.isFinite(targetPage)) {
-                    setIsSearchBarOpen(false);
-                    setActiveSearchTarget(null);
-                    setCurrentPageNumber(targetPage);
-                    setPageJumpRequest((prev) => ({
-                      pageNumber: targetPage,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }));
-                  }
-                }}
-                className="text-xs font-semibold bg-transparent text-sky-800 dark:text-sky-300 focus:outline-none cursor-pointer"
-              >
-                {currentDocument.pages.map((p) => (
-                  <option
-                    key={p.pageNumber}
-                    value={p.pageNumber}
-                    className="bg-white dark:bg-black text-black dark:text-white"
+            {currentDocument && (
+              <>
+                {/* Direct Page Jumper (Page X of Y) */}
+                <div
+                  title="Jump directly to page"
+                  className={`flex items-center gap-0.5 px-1.5 ${
+                    isCompactTopBar
+                      ? 'min-h-[36px] py-1'
+                      : env.isTablet
+                        ? 'min-h-[38px] py-1.5'
+                        : 'py-1.5'
+                  } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0 font-mono-num focus-within:ring-2 focus-within:ring-sky-500/60`}
+                >
+                  <select
+                    aria-label="Jump to page"
+                    value={currentPageNumber}
+                    onMouseDown={() => {
+                      if (isSearchBarOpen) {
+                        setIsSearchBarOpen(false);
+                        setActiveSearchTarget(null);
+                      }
+                    }}
+                    onChange={(e) => {
+                      const targetPage = parseInt(e.target.value, 10);
+                      if (Number.isFinite(targetPage)) {
+                        setIsSearchBarOpen(false);
+                        setActiveSearchTarget(null);
+                        setCurrentPageNumber(targetPage);
+                        setPageJumpRequest((prev) => ({
+                          pageNumber: targetPage,
+                          seq: (prev?.seq ?? 0) + 1,
+                        }));
+                      }
+                    }}
+                    className="text-xs font-semibold bg-transparent text-sky-800 dark:text-sky-300 focus:outline-none cursor-pointer"
                   >
-                    {isCompactTopBar
-                      ? `${p.pageNumber}/${currentDocument.pageCount}`
-                      : `Page ${p.pageNumber}/${currentDocument.pageCount}`}
-                  </option>
-                ))}
-              </select>
-            </div>
+                    {currentDocument.pages.map((p) => (
+                      <option
+                        key={p.pageNumber}
+                        value={p.pageNumber}
+                        className="bg-white dark:bg-black text-black dark:text-white"
+                      >
+                        {isCompactTopBar
+                          ? `${p.pageNumber}/${currentDocument.pageCount}`
+                          : `Page ${p.pageNumber}/${currentDocument.pageCount}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {/* 1-tap Bookmark current page */}
-            <button
-              type="button"
-              aria-pressed={isCurrentPageBookmarked}
-              aria-label={
-                isCurrentPageBookmarked
-                  ? `Remove bookmark for page ${currentPage.pageNumber}`
-                  : `Bookmark page ${currentPage.pageNumber}`
-              }
-              onClick={handleToggleBookmarkCurrentPage}
-              title={
-                isCurrentPageBookmarked
-                  ? `Bookmarked page ${currentPage.pageNumber} (click to remove)`
-                  : `Bookmark page ${currentPage.pageNumber}`
-              }
-              className={`lector-press inline-flex items-center justify-center ${
-                isCompactTopBar
-                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                  : env.isTablet
-                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                    : 'p-1.5 xl:p-2'
-              } rounded-xl transition-colors cursor-pointer shrink-0 ${
-                isCurrentPageBookmarked
-                  ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-800 dark:text-amber-300 border border-amber-500/50'
-                  : 'text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
-              }`}
-            >
-              <Bookmark
-                className={`w-4 h-4 ${
-                  isCurrentPageBookmarked ? 'fill-current' : ''
-                }`}
-              />
-            </button>
+                {/* 1-tap Bookmark current page */}
+                <button
+                  type="button"
+                  aria-pressed={isCurrentPageBookmarked}
+                  aria-label={
+                    isCurrentPageBookmarked
+                      ? `Remove bookmark for page ${currentPage.pageNumber}`
+                      : `Bookmark page ${currentPage.pageNumber}`
+                  }
+                  onClick={handleToggleBookmarkCurrentPage}
+                  title={
+                    isCurrentPageBookmarked
+                      ? `Bookmarked page ${currentPage.pageNumber} (click to remove)`
+                      : `Bookmark page ${currentPage.pageNumber}`
+                  }
+                  className={`lector-press inline-flex items-center justify-center ${
+                    isCompactTopBar
+                      ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                      : env.isTablet
+                        ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                        : 'p-1.5 xl:p-2'
+                  } rounded-xl transition-colors cursor-pointer shrink-0 ${
+                    isCurrentPageBookmarked
+                      ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-800 dark:text-amber-300 border border-amber-500/50'
+                      : 'text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
+                  }`}
+                >
+                  <Bookmark
+                    className={`w-4 h-4 ${
+                      isCurrentPageBookmarked ? 'fill-current' : ''
+                    }`}
+                  />
+                </button>
 
-            {/* Study Drawer (Notes, Outline & Bookmarks) */}
-            <button
-              type="button"
-              aria-expanded={isStudyDrawerOpen}
-              aria-label={`Open study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
-              onClick={() => {
-                setIsDocMenuOpen(false);
-                setIsOverviewOpen(false);
-                setIsSearchBarOpen(false);
-                setActiveSearchTarget(null);
-                setIsStudyDrawerOpen((prev) => !prev);
-              }}
-              title="Study Drawer — Notes, Outline & Bookmarks"
-              className={`lector-press relative inline-flex items-center justify-center gap-1 ${
-                isCompactTopBar
-                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                  : env.isTablet
-                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                    : 'px-2 xl:px-2.5 py-1.5'
-              } rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isStudyDrawerOpen
-                  ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 font-semibold border border-sky-500/40'
-                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100'
-              }`}
-            >
-              <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-              {!isCompactTopBar && (
-                <span className="hidden xl:inline text-xs 2xl:text-[13px]">
-                  Study
-                </span>
-              )}
-              {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
-                <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-sky-600/90 text-white text-[10px] font-mono-num font-bold leading-none">
-                  {currentDocHighlightsCount + currentDocBookmarksCount > 99
-                    ? '99+'
-                    : currentDocHighlightsCount + currentDocBookmarksCount}
-                </span>
-              )}
-            </button>
+                {/* Study Drawer (Notes, Outline & Bookmarks) */}
+                <button
+                  type="button"
+                  aria-expanded={isStudyDrawerOpen}
+                  aria-label={`Open study drawer (${currentDocHighlightsCount + currentDocBookmarksCount} saved items)`}
+                  onClick={() => {
+                    setIsDocMenuOpen(false);
+                    setIsOverviewOpen(false);
+                    setIsSearchBarOpen(false);
+                    setActiveSearchTarget(null);
+                    setIsStudyDrawerOpen((prev) => !prev);
+                  }}
+                  title="Study Drawer — Notes, Outline & Bookmarks"
+                  className={`lector-press relative inline-flex items-center justify-center gap-1 ${
+                    isCompactTopBar
+                      ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                      : env.isTablet
+                        ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                        : 'px-2 xl:px-2.5 py-1.5'
+                  } rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isStudyDrawerOpen
+                      ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 font-semibold border border-sky-500/40'
+                      : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100'
+                  }`}
+                >
+                  <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  {!isCompactTopBar && (
+                    <span className="hidden xl:inline text-xs 2xl:text-[13px]">
+                      Study
+                    </span>
+                  )}
+                  {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-sky-600/90 text-white text-[10px] font-mono-num font-bold leading-none">
+                      {currentDocHighlightsCount + currentDocBookmarksCount > 99
+                        ? '99+'
+                        : currentDocHighlightsCount + currentDocBookmarksCount}
+                    </span>
+                  )}
+                </button>
 
-            {/* Subtle session reading timer for current document (isolated leaf component) */}
-            {!(isCompactTopBar || env.width < 1280) && (
-              <SessionReadingTimer
-                docId={currentDocument.id}
-                docTitle={currentDocument.title}
-              />
+                {/* Subtle session reading timer for current document (isolated leaf component) */}
+                {!(isCompactTopBar || env.width < 1280) && (
+                  <SessionReadingTimer
+                    docId={currentDocument.id}
+                    docTitle={currentDocument.title}
+                  />
+                )}
+              </>
             )}
 
             {/* Upload Button */}
@@ -2325,83 +2417,87 @@ export default function App() {
 
             <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
-            {/* Search Trigger */}
-            <button
-              type="button"
-              aria-pressed={isSearchBarOpen}
-              aria-label="Open search bar"
-              onClick={() => {
-                setIsDocMenuOpen(false);
-                setIsOverviewOpen(false);
-                setIsSearchBarOpen((prev) => {
-                  if (prev) setActiveSearchTarget(null);
-                  return !prev;
-                });
-              }}
-              className={`lector-press inline-flex items-center justify-center gap-1 ${
-                isCompactTopBar
-                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                  : env.isTablet
-                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                    : 'px-2 xl:px-2.5 py-1.5'
-              } rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isSearchBarOpen
-                  ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 font-semibold'
-                  : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100'
-              }`}
-              title="Open floating search bar (⌘K)"
-            >
-              <Search className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-              {!isCompactTopBar && (
-                <span className="hidden xl:inline text-xs 2xl:text-[13px]">
-                  Search
-                </span>
-              )}
-              {env.inputMode !== 'touch' && !isCompactTopBar && (
-                <kbd className="hidden 2xl:inline-block px-1.5 py-0.5 text-[10px] font-mono bg-white/75 dark:bg-white/10 text-neutral-600 dark:text-neutral-300 rounded border border-slate-900/10 dark:border-white/15">
-                  ⌘K
-                </kbd>
-              )}
-            </button>
+            {currentDocument && (
+              <>
+                {/* Search Trigger */}
+                <button
+                  type="button"
+                  aria-pressed={isSearchBarOpen}
+                  aria-label="Open search bar"
+                  onClick={() => {
+                    setIsDocMenuOpen(false);
+                    setIsOverviewOpen(false);
+                    setIsSearchBarOpen((prev) => {
+                      if (prev) setActiveSearchTarget(null);
+                      return !prev;
+                    });
+                  }}
+                  className={`lector-press inline-flex items-center justify-center gap-1 ${
+                    isCompactTopBar
+                      ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                      : env.isTablet
+                        ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                        : 'px-2 xl:px-2.5 py-1.5'
+                  } rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isSearchBarOpen
+                      ? 'bg-sky-500/20 dark:bg-sky-400/25 text-sky-900 dark:text-sky-200 font-semibold'
+                      : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12 text-neutral-800 dark:text-neutral-100'
+                  }`}
+                  title="Open floating search bar (⌘K)"
+                >
+                  <Search className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  {!isCompactTopBar && (
+                    <span className="hidden xl:inline text-xs 2xl:text-[13px]">
+                      Search
+                    </span>
+                  )}
+                  {env.inputMode !== 'touch' && !isCompactTopBar && (
+                    <kbd className="hidden 2xl:inline-block px-1.5 py-0.5 text-[10px] font-mono bg-white/75 dark:bg-white/10 text-neutral-600 dark:text-neutral-300 rounded border border-slate-900/10 dark:border-white/15">
+                      ⌘K
+                    </kbd>
+                  )}
+                </button>
 
-            {/* Yellow Underline Tool */}
-            <button
-              type="button"
-              aria-pressed={underlineMode}
-              aria-label="Toggle quick yellow underline mode"
-              onClick={() => setUnderlineMode((v) => !v)}
-              title={
-                underlineMode
-                  ? 'Yellow underline active: drag text to underline or remove, or click an underline to comment'
-                  : 'Enable quick yellow underline on drag (you can still underline from any text selection)'
-              }
-              className={`lector-press inline-flex items-center justify-center gap-1 ${
-                isCompactTopBar
-                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                  : env.isTablet
-                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                    : 'px-2 xl:px-2.5 py-1.5'
-              } text-xs 2xl:text-[13px] font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                underlineMode
-                  ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-950 dark:text-yellow-200 border border-amber-500/60 dark:border-yellow-400/60 shadow-xs'
-                  : 'text-neutral-800 dark:text-neutral-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
-              }`}
-            >
-              <Underline
-                className={`w-4 h-4 shrink-0 ${
-                  underlineMode
-                    ? 'text-amber-600 dark:text-yellow-400'
-                    : 'text-neutral-600 dark:text-neutral-300'
-                }`}
-              />
-              {!isCompactTopBar && (
-                <span className="hidden xl:inline text-xs 2xl:text-[13px]">
-                  Underline
-                </span>
-              )}
-            </button>
+                {/* Yellow Underline Tool */}
+                <button
+                  type="button"
+                  aria-pressed={underlineMode}
+                  aria-label="Toggle quick yellow underline mode"
+                  onClick={() => setUnderlineMode((v) => !v)}
+                  title={
+                    underlineMode
+                      ? 'Yellow underline active: drag text to underline or remove, or click an underline to comment'
+                      : 'Enable quick yellow underline on drag (you can still underline from any text selection)'
+                  }
+                  className={`lector-press inline-flex items-center justify-center gap-1 ${
+                    isCompactTopBar
+                      ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                      : env.isTablet
+                        ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                        : 'px-2 xl:px-2.5 py-1.5'
+                  } text-xs 2xl:text-[13px] font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    underlineMode
+                      ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-950 dark:text-yellow-200 border border-amber-500/60 dark:border-yellow-400/60 shadow-xs'
+                      : 'text-neutral-800 dark:text-neutral-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
+                  }`}
+                >
+                  <Underline
+                    className={`w-4 h-4 shrink-0 ${
+                      underlineMode
+                        ? 'text-amber-600 dark:text-yellow-400'
+                        : 'text-neutral-600 dark:text-neutral-300'
+                    }`}
+                  />
+                  {!isCompactTopBar && (
+                    <span className="hidden xl:inline text-xs 2xl:text-[13px]">
+                      Underline
+                    </span>
+                  )}
+                </button>
 
-            <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+                <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+              </>
+            )}
 
             {/* Reader Theme */}
             <div
@@ -2484,173 +2580,177 @@ export default function App() {
               </button>
             </div>
 
-            <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+            {currentDocument && (
+              <>
+                <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
-            {/* Smooth Magnetic Zoom Controls (50%–250%, -/+ presets, Ctrl+Scroll, Ctrl +/-/0) */}
-            <div
-              title={`Page zoom (${zoom}%) — hold Ctrl + Scroll, use Ctrl +/-/0, or drag slider (click % to reset)`}
-              className="flex items-center gap-0.5 xl:gap-1 px-1 xl:px-1.5 py-0.5 xl:py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
-            >
-              <ZoomIn className="hidden 2xl:block w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-0.5" />
-              <button
-                type="button"
-                aria-label="Zoom out"
-                title="Zoom out (Ctrl+-)"
-                disabled={zoom <= MIN_ZOOM}
-                onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
-                className={`lector-press ${
-                  env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
-                } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
-              >
-                <Minus className={env.isTablet ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
-              </button>
-              {!isCompactTopBar && (
-                <div className="relative flex items-center w-12 lg:w-14 xl:w-20 2xl:w-24">
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
+                {/* Smooth Magnetic Zoom Controls (50%–250%, -/+ presets, Ctrl+Scroll, Ctrl +/-/0) */}
+                <div
+                  title={`Page zoom (${zoom}%) — hold Ctrl + Scroll, use Ctrl +/-/0, or drag slider (click % to reset)`}
+                  className="flex items-center gap-0.5 xl:gap-1 px-1 xl:px-1.5 py-0.5 xl:py-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 shrink-0"
+                >
+                  <ZoomIn className="hidden 2xl:block w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-0.5" />
+                  <button
+                    type="button"
+                    aria-label="Zoom out"
+                    title="Zoom out (Ctrl+-)"
+                    disabled={zoom <= MIN_ZOOM}
+                    onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
+                    className={`lector-press ${
+                      env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
+                    } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
                   >
-                    {ZOOM_SNAP_TARGETS.map((target) => {
-                      const pct =
-                        ((target - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
-                      const isActive = zoom === target;
-                      return (
-                        <span
-                          key={target}
-                          style={{ left: `${pct}%` }}
-                          className={`absolute top-0 -translate-x-1/2 w-[2px] h-[2px] rounded-full transition-colors ${
-                            isActive
-                              ? 'bg-sky-600 dark:bg-sky-400'
-                              : 'bg-slate-900/25 dark:bg-white/30'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Zoom level"
-                    min={MIN_ZOOM}
-                    max={MAX_ZOOM}
-                    step={1}
-                    value={zoom}
-                    onChange={(e) =>
-                      setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setZoom((prev) => stepZoomLevel(prev, 1));
-                      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setZoom((prev) => stepZoomLevel(prev, -1));
-                      }
-                    }}
-                    style={
-                      {
-                        '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
-                      } as React.CSSProperties
-                    }
-                    className="lector-slider relative z-10 w-full"
-                  />
+                    <Minus className={env.isTablet ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
+                  </button>
+                  {!isCompactTopBar && (
+                    <div className="relative flex items-center w-12 lg:w-14 xl:w-20 2xl:w-24">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-[6px] right-[6px] bottom-[-4px] h-[3px]"
+                      >
+                        {ZOOM_SNAP_TARGETS.map((target) => {
+                          const pct =
+                            ((target - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
+                          const isActive = zoom === target;
+                          return (
+                            <span
+                              key={target}
+                              style={{ left: `${pct}%` }}
+                              className={`absolute top-0 -translate-x-1/2 w-[2px] h-[2px] rounded-full transition-colors ${
+                                isActive
+                                  ? 'bg-sky-600 dark:bg-sky-400'
+                                  : 'bg-slate-900/25 dark:bg-white/30'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Zoom level"
+                        min={MIN_ZOOM}
+                        max={MAX_ZOOM}
+                        step={1}
+                        value={zoom}
+                        onChange={(e) =>
+                          setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setZoom((prev) => stepZoomLevel(prev, 1));
+                          } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setZoom((prev) => stepZoomLevel(prev, -1));
+                          }
+                        }}
+                        style={
+                          {
+                            '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
+                          } as React.CSSProperties
+                        }
+                        className="lector-slider relative z-10 w-full"
+                      />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Zoom in"
+                    title="Zoom in (Ctrl++)"
+                    disabled={zoom >= MAX_ZOOM}
+                    onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
+                    className={`lector-press ${
+                      env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
+                    } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
+                  >
+                    <Plus className={env.isTablet ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Reset zoom to 100%"
+                    onClick={() => setZoom(100)}
+                    className={`lector-press ${
+                      env.isTablet ? 'min-h-[28px] px-1' : 'w-9'
+                    } text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors shrink-0`}
+                    title="Click to reset zoom to 100% (Ctrl+0)"
+                  >
+                    {zoom}%
+                  </button>
                 </div>
-              )}
-              <button
-                type="button"
-                aria-label="Zoom in"
-                title="Zoom in (Ctrl++)"
-                disabled={zoom >= MAX_ZOOM}
-                onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
-                className={`lector-press ${
-                  env.isTablet ? 'w-7 h-7' : 'w-5 h-5'
-                } inline-flex items-center justify-center rounded-md text-neutral-700 dark:text-neutral-200 hover:bg-slate-900/[0.08] dark:hover:bg-white/15 hover:text-black dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0`}
-              >
-                <Plus className={env.isTablet ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
-              </button>
-              <button
-                type="button"
-                aria-label="Reset zoom to 100%"
-                onClick={() => setZoom(100)}
-                className={`lector-press ${
-                  env.isTablet ? 'min-h-[28px] px-1' : 'w-9'
-                } text-right text-xs font-mono-num font-semibold text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors shrink-0`}
-                title="Click to reset zoom to 100% (Ctrl+0)"
-              >
-                {zoom}%
-              </button>
-            </div>
 
-            {canTogglePdfViewMode && (
-              <button
-                type="button"
-                aria-pressed={isCurrentDocWrapped}
-                aria-label={
-                  isCurrentDocWrapped
-                    ? 'Adaptive text wrap active — switch to original PDF layout'
-                    : 'Original PDF layout — switch to adaptive wrapped text'
-                }
-                onClick={handleTogglePdfViewMode}
-                title={
-                  isCurrentDocWrapped
-                    ? 'Adaptive text wrap active — click for Original PDF layout'
-                    : 'Original PDF layout — click to wrap text smoothly when zooming'
-                }
-                className={`lector-press inline-flex items-center justify-center gap-1 ${
-                  isCompactTopBar
-                    ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                    : env.isTablet
-                      ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                      : 'px-2 py-1.5'
-                } rounded-xl border transition-colors cursor-pointer shrink-0 ${
-                  isCurrentDocWrapped
-                    ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
-                    : 'bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400'
-                }`}
-              >
-                {isCurrentDocWrapped ? (
-                  <WrapText className="w-4 h-4 shrink-0" />
-                ) : (
-                  <FileText className="w-4 h-4 shrink-0" />
+                {canTogglePdfViewMode && (
+                  <button
+                    type="button"
+                    aria-pressed={isCurrentDocWrapped}
+                    aria-label={
+                      isCurrentDocWrapped
+                        ? 'Adaptive text wrap active — switch to original PDF layout'
+                        : 'Original PDF layout — switch to adaptive wrapped text'
+                    }
+                    onClick={handleTogglePdfViewMode}
+                    title={
+                      isCurrentDocWrapped
+                        ? 'Adaptive text wrap active — click for Original PDF layout'
+                        : 'Original PDF layout — click to wrap text smoothly when zooming'
+                    }
+                    className={`lector-press inline-flex items-center justify-center gap-1 ${
+                      isCompactTopBar
+                        ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                        : env.isTablet
+                          ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                          : 'px-2 py-1.5'
+                    } rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                      isCurrentDocWrapped
+                        ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
+                        : 'bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400'
+                    }`}
+                  >
+                    {isCurrentDocWrapped ? (
+                      <WrapText className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <FileText className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="hidden 2xl:inline text-xs font-semibold">
+                      {isCurrentDocWrapped ? 'Wrap' : 'PDF'}
+                    </span>
+                  </button>
                 )}
-                <span className="hidden 2xl:inline text-xs font-semibold">
-                  {isCurrentDocWrapped ? 'Wrap' : 'PDF'}
-                </span>
-              </button>
-            )}
 
-            <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
+                <div className="hidden xl:block h-5 w-px bg-slate-900/15 dark:bg-white/15 shrink-0" />
 
-            {/* Shortcuts Overview Dialog Trigger */}
-            {!(env.isTablet && !env.isLandscape && env.inputMode === 'touch') && (
-              <button
-                type="button"
-                aria-expanded={isOverviewOpen}
-                aria-haspopup="dialog"
-                aria-label="Keyboard shortcuts overview"
-                onClick={() => {
-                  setIsDocMenuOpen(false);
-                  setIsSearchBarOpen(false);
-                  setActiveSearchTarget(null);
-                  setIsOverviewOpen((prev) => !prev);
-                }}
-                title="Keyboard shortcuts overview (?)"
-                className={`lector-press inline-flex items-center justify-center gap-1 ${
-                  isCompactTopBar
-                    ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                    : env.isTablet
-                      ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                      : 'px-2 2xl:px-2.5 py-1.5'
-                } rounded-xl border transition-colors cursor-pointer shrink-0 ${
-                  isOverviewOpen
-                    ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
-                    : 'bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400'
-                }`}
-              >
-                <Keyboard className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span className="hidden 2xl:inline text-[13px] font-semibold">
-                  Overview
-                </span>
-              </button>
+                {/* Shortcuts Overview Dialog Trigger */}
+                {!(env.isTablet && !env.isLandscape && env.inputMode === 'touch') && (
+                  <button
+                    type="button"
+                    aria-expanded={isOverviewOpen}
+                    aria-haspopup="dialog"
+                    aria-label="Keyboard shortcuts overview"
+                    onClick={() => {
+                      setIsDocMenuOpen(false);
+                      setIsSearchBarOpen(false);
+                      setActiveSearchTarget(null);
+                      setIsOverviewOpen((prev) => !prev);
+                    }}
+                    title="Keyboard shortcuts overview (?)"
+                    className={`lector-press inline-flex items-center justify-center gap-1 ${
+                      isCompactTopBar
+                        ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                        : env.isTablet
+                          ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                          : 'px-2 2xl:px-2.5 py-1.5'
+                    } rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                      isOverviewOpen
+                        ? 'bg-sky-500/20 dark:bg-sky-400/25 border-sky-500/40 dark:border-sky-400/35 text-sky-900 dark:text-sky-200'
+                        : 'bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400'
+                    }`}
+                  >
+                    <Keyboard className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span className="hidden 2xl:inline text-[13px] font-semibold">
+                      Overview
+                    </span>
+                  </button>
+                )}
+              </>
             )}
 
             {/* Offline indicator when reading cached PDFs without connectivity */}
@@ -2667,32 +2767,34 @@ export default function App() {
             )}
 
             {/* Full Immersive Mode button */}
-            <button
-              type="button"
-              aria-pressed={isImmersiveMode}
-              aria-label="Enter full immersive mode"
-              onClick={() => {
-                setIsDocMenuOpen(false);
-                setIsToolsMenuOpen(false);
-                setIsSearchBarOpen(false);
-                setIsOverviewOpen(false);
-                setIsImmersiveMode(true);
-                void syncBrowserFullscreen(true);
-              }}
-              title="Full immersive mode (Esc to exit)"
-              className={`lector-press inline-flex items-center justify-center gap-1 ${
-                isCompactTopBar
-                  ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
-                  : env.isTablet
-                    ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
-                    : 'px-2 2xl:px-2.5 py-1.5'
-              } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer shrink-0`}
-            >
-              <Maximize2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-              <span className="hidden 2xl:inline text-[13px] font-semibold">
-                Immersive
-              </span>
-            </button>
+            {currentDocument && (
+              <button
+                type="button"
+                aria-pressed={isImmersiveMode}
+                aria-label="Enter full immersive mode"
+                onClick={() => {
+                  setIsDocMenuOpen(false);
+                  setIsToolsMenuOpen(false);
+                  setIsSearchBarOpen(false);
+                  setIsOverviewOpen(false);
+                  setIsImmersiveMode(true);
+                  void syncBrowserFullscreen(true);
+                }}
+                title="Full immersive mode (Esc to exit)"
+                className={`lector-press inline-flex items-center justify-center gap-1 ${
+                  isCompactTopBar
+                    ? 'min-w-[34px] min-h-[36px] px-1.5 py-1.5'
+                    : env.isTablet
+                      ? 'min-w-[38px] min-h-[38px] px-2 py-1.5'
+                      : 'px-2 2xl:px-2.5 py-1.5'
+                } rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.15] border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer shrink-0`}
+              >
+                <Maximize2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span className="hidden 2xl:inline text-[13px] font-semibold">
+                  Immersive
+                </span>
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -2884,11 +2986,13 @@ export default function App() {
                 <span className="font-display font-bold text-sm">
                   Display &amp; Tools
                 </span>
-                <SessionReadingTimer
-                  docId={currentDocument.id}
-                  docTitle={currentDocument.title}
-                  variant="compact"
-                />
+                {currentDocument && (
+                  <SessionReadingTimer
+                    docId={currentDocument.id}
+                    docTitle={currentDocument.title}
+                    variant="compact"
+                  />
+                )}
               </div>
               <button
                 type="button"
@@ -2903,81 +3007,85 @@ export default function App() {
               </button>
             </div>
 
-            {/* Active Document Row inside Phone Display Sheet */}
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span className="text-xs font-medium text-neutral-900 dark:text-white truncate">
-                  {currentDocument.title}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setToolsDragY(0);
-                  setIsToolsMenuOpen(false);
-                  setIsDocMenuOpen(true);
-                }}
-                className="lector-press min-h-[36px] px-2.5 inline-flex items-center rounded-lg text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 transition-colors shrink-0 cursor-pointer"
-              >
-                Switch
-              </button>
-            </div>
+            {currentDocument && (
+              <>
+                {/* Active Document Row inside Phone Display Sheet */}
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span className="text-xs font-medium text-neutral-900 dark:text-white truncate">
+                      {currentDocument.title}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsDragY(0);
+                      setIsToolsMenuOpen(false);
+                      setIsDocMenuOpen(true);
+                    }}
+                    className="lector-press min-h-[36px] px-2.5 inline-flex items-center rounded-lg text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 transition-colors shrink-0 cursor-pointer"
+                  >
+                    Switch
+                  </button>
+                </div>
 
-            {/* Quick 3-button Reading Actions (Bookmark, Underline, Focus Mode) */}
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                aria-pressed={isCurrentPageBookmarked}
-                onClick={handleToggleBookmarkCurrentPage}
-                className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                  isCurrentPageBookmarked
-                    ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-950 dark:text-amber-200 border-amber-500/60'
-                    : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12'
-                }`}
-              >
-                <Bookmark
-                  className={`w-4 h-4 shrink-0 ${
-                    isCurrentPageBookmarked ? 'fill-current' : ''
-                  }`}
-                />
-                <span className="truncate">
-                  {isCurrentPageBookmarked ? 'Saved' : 'Bookmark'}
-                </span>
-              </button>
+                {/* Quick 3-button Reading Actions (Bookmark, Underline, Focus Mode) */}
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={isCurrentPageBookmarked}
+                    onClick={handleToggleBookmarkCurrentPage}
+                    className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      isCurrentPageBookmarked
+                        ? 'bg-amber-300/45 dark:bg-amber-400/25 text-amber-950 dark:text-amber-200 border-amber-500/60'
+                        : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12'
+                    }`}
+                  >
+                    <Bookmark
+                      className={`w-4 h-4 shrink-0 ${
+                        isCurrentPageBookmarked ? 'fill-current' : ''
+                      }`}
+                    />
+                    <span className="truncate">
+                      {isCurrentPageBookmarked ? 'Saved' : 'Bookmark'}
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                aria-pressed={underlineMode}
-                onClick={() => setUnderlineMode((v) => !v)}
-                className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                  underlineMode
-                    ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-950 dark:text-yellow-200 border-amber-500/60'
-                    : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12'
-                }`}
-              >
-                <Underline className="w-4 h-4 shrink-0" />
-                <span className="truncate">Underline</span>
-              </button>
+                  <button
+                    type="button"
+                    aria-pressed={underlineMode}
+                    onClick={() => setUnderlineMode((v) => !v)}
+                    className={`lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      underlineMode
+                        ? 'bg-amber-300/45 dark:bg-yellow-400/25 text-amber-950 dark:text-yellow-200 border-amber-500/60'
+                        : 'bg-slate-900/[0.05] dark:bg-white/[0.08] border-slate-900/10 dark:border-white/12'
+                    }`}
+                  >
+                    <Underline className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Underline</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setToolsDragY(0);
-                  setIsToolsMenuOpen(false);
-                  setIsDocMenuOpen(false);
-                  setIsSearchBarOpen(false);
-                  setIsStudyDrawerOpen(false);
-                  setIsOverviewOpen(false);
-                  setIsImmersiveMode(true);
-                  void syncBrowserFullscreen(true);
-                }}
-                className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
-              >
-                <Maximize2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span className="truncate">Focus</span>
-              </button>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsDragY(0);
+                      setIsToolsMenuOpen(false);
+                      setIsDocMenuOpen(false);
+                      setIsSearchBarOpen(false);
+                      setIsStudyDrawerOpen(false);
+                      setIsOverviewOpen(false);
+                      setIsImmersiveMode(true);
+                      void syncBrowserFullscreen(true);
+                    }}
+                    className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
+                  >
+                    <Maximize2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span className="truncate">Focus</span>
+                  </button>
+                </div>
+              </>
+            )}
 
             {canTogglePdfViewMode && (
               <div className="space-y-1.5">
@@ -3035,7 +3143,7 @@ export default function App() {
 
             <div
               className={
-                isCompactLandscape
+                isCompactLandscape && currentDocument
                   ? 'grid grid-cols-2 gap-3 items-center'
                   : 'space-y-3'
               }
@@ -3105,84 +3213,88 @@ export default function App() {
               </div>
 
               {/* Zoom Slider */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                    Page Zoom
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setZoom(100)}
-                    className="lector-press min-h-[32px] px-2 text-xs font-mono-num font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
-                  >
-                    {zoom}% (Reset)
-                  </button>
+              {currentDocument && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      Page Zoom
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setZoom(100)}
+                      className="lector-press min-h-[32px] px-2 text-xs font-mono-num font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                    >
+                      {zoom}% (Reset)
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 px-2 py-1.5 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12">
+                    <button
+                      type="button"
+                      aria-label="Zoom out"
+                      title="Zoom out"
+                      disabled={zoom <= MIN_ZOOM}
+                      onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
+                      className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <input
+                      type="range"
+                      aria-label="Zoom level"
+                      min={MIN_ZOOM}
+                      max={MAX_ZOOM}
+                      step={1}
+                      value={zoom}
+                      onChange={(e) =>
+                        setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
+                      }
+                      style={
+                        {
+                          '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
+                        } as React.CSSProperties
+                      }
+                      className="lector-slider flex-1"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Zoom in"
+                      title="Zoom in"
+                      disabled={zoom >= MAX_ZOOM}
+                      onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
+                      className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 px-2 py-1.5 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12">
-                  <button
-                    type="button"
-                    aria-label="Zoom out"
-                    title="Zoom out"
-                    disabled={zoom <= MIN_ZOOM}
-                    onClick={() => setZoom((prev) => stepZoomLevel(prev, -1))}
-                    className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
-                  >
-                    <Minus className="w-4 h-4" />
-                  </button>
-                  <input
-                    type="range"
-                    aria-label="Zoom level"
-                    min={MIN_ZOOM}
-                    max={MAX_ZOOM}
-                    step={1}
-                    value={zoom}
-                    onChange={(e) =>
-                      setZoom(snapZoomLevel(parseInt(e.target.value, 10)))
-                    }
-                    style={
-                      {
-                        '--slider-pct': `${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`,
-                      } as React.CSSProperties
-                    }
-                    className="lector-slider flex-1"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Zoom in"
-                    title="Zoom in"
-                    disabled={zoom >= MAX_ZOOM}
-                    onClick={() => setZoom((prev) => stepZoomLevel(prev, 1))}
-                    className="lector-press w-10 h-10 inline-flex items-center justify-center rounded-lg bg-white/75 dark:bg-white/10 border border-slate-900/10 dark:border-white/12 text-neutral-800 dark:text-neutral-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
-                  >
-                    <Plus className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Action buttons */}
             <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setToolsDragY(0);
-                  setIsToolsMenuOpen(false);
-                  setIsDocMenuOpen(false);
-                  setIsSearchBarOpen(false);
-                  setIsOverviewOpen(false);
-                  setActiveSearchTarget(null);
-                  setIsStudyDrawerOpen(true);
-                }}
-                className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-sky-500/15 dark:bg-sky-400/20 border border-sky-500/35 text-xs font-semibold text-sky-900 dark:text-sky-100 transition-colors cursor-pointer"
-              >
-                <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Study Drawer (Notes, Outline &amp; Bookmarks)</span>
-                {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-mono-num font-bold leading-none">
-                    {currentDocHighlightsCount + currentDocBookmarksCount}
-                  </span>
-                )}
-              </button>
+              {currentDocument && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsDragY(0);
+                    setIsToolsMenuOpen(false);
+                    setIsDocMenuOpen(false);
+                    setIsSearchBarOpen(false);
+                    setIsOverviewOpen(false);
+                    setActiveSearchTarget(null);
+                    setIsStudyDrawerOpen(true);
+                  }}
+                  className="lector-press col-span-2 min-h-[44px] w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-sky-500/15 dark:bg-sky-400/20 border border-sky-500/35 text-xs font-semibold text-sky-900 dark:text-sky-100 transition-colors cursor-pointer"
+                >
+                  <NotebookText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>Study Drawer (Notes, Outline &amp; Bookmarks)</span>
+                  {currentDocHighlightsCount + currentDocBookmarksCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-mono-num font-bold leading-none">
+                      {currentDocHighlightsCount + currentDocBookmarksCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -3191,24 +3303,28 @@ export default function App() {
                   setIsToolsMenuOpen(false);
                   fileInputRef.current?.click();
                 }}
-                className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
+                className={`lector-press ${
+                  currentDocument ? '' : 'col-span-2'
+                } min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer`}
               >
                 <Upload className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span>Upload PDF</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setToolsDragY(0);
-                  setIsToolsMenuOpen(false);
-                  void handleExportNotesMarkdown();
-                }}
-                className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
-              >
-                <FileDown className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Export Notes (.md)</span>
-              </button>
+              {currentDocument && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsDragY(0);
+                    setIsToolsMenuOpen(false);
+                    void handleExportNotesMarkdown();
+                  }}
+                  className="lector-press min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-900/[0.05] dark:bg-white/[0.08] border border-slate-900/10 dark:border-white/12 transition-colors cursor-pointer"
+                >
+                  <FileDown className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>Export Notes (.md)</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -3531,16 +3647,29 @@ export default function App() {
                   : 'divide-neutral-100 dark:divide-neutral-800/60'
               }`}
             >
-              {allFolderList.length === 0 && !libraryQuery.trim() && (
+              {documents.length === 0 && !libraryQuery.trim() ? (
                 <div
-                  className={`px-3 py-2 text-center text-[11px] ${
+                  className={`px-3 py-6 text-center text-xs ${
                     isSepia
                       ? 'text-[#7A6246]'
-                      : 'text-neutral-400 dark:text-neutral-500'
+                      : 'text-neutral-500 dark:text-neutral-400'
                   }`}
                 >
-                  No folders yet. Click <strong>New folder</strong> above to organize PDFs.
+                  No PDFs in your library yet. Use <strong>Upload PDF</strong> below to open your first document.
                 </div>
+              ) : (
+                allFolderList.length === 0 &&
+                !libraryQuery.trim() && (
+                  <div
+                    className={`px-3 py-2 text-center text-[11px] ${
+                      isSepia
+                        ? 'text-[#7A6246]'
+                        : 'text-neutral-400 dark:text-neutral-500'
+                    }`}
+                  >
+                    No folders yet. Click <strong>New folder</strong> above to organize PDFs.
+                  </div>
+                )
               )}
 
               {libraryQuery.trim() &&
@@ -3708,11 +3837,12 @@ export default function App() {
 
                 <button
                   type="button"
+                  disabled={!currentDocument}
                   onClick={() => {
                     setIsDocMenuOpen(false);
                     void handleExportNotesMarkdown();
                   }}
-                  className={`lector-press min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border font-semibold text-xs transition-colors cursor-pointer ${
+                  className={`lector-press min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border font-semibold text-xs transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     isSepia
                       ? 'bg-[#FDF9F0] hover:bg-[#EAE0C8] border-[#D9C7A3] text-[#2F2418]'
                       : 'bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-100'
@@ -3788,20 +3918,22 @@ export default function App() {
       )}
 
       {/* Floating Search Bar */}
-      <FloatingSearchBar
-        isOpen={isSearchBarOpen}
-        onClose={() => {
-          setIsSearchBarOpen(false);
-          setActiveSearchTarget(null);
-        }}
-        currentDocument={currentDocument}
-        documents={documents}
-        highlights={highlights}
-        readerTheme={readerTheme}
-        onNavigateToResult={handleNavigateToSearchResult}
-        onClearSearch={handleClearSearch}
-        focusRequestSeq={searchFocusRequestSeq}
-      />
+      {currentDocument && (
+        <FloatingSearchBar
+          isOpen={isSearchBarOpen}
+          onClose={() => {
+            setIsSearchBarOpen(false);
+            setActiveSearchTarget(null);
+          }}
+          currentDocument={currentDocument}
+          documents={documents}
+          highlights={highlights}
+          readerTheme={readerTheme}
+          onNavigateToResult={handleNavigateToSearchResult}
+          onClearSearch={handleClearSearch}
+          focusRequestSeq={searchFocusRequestSeq}
+        />
+      )}
 
       {/* Persistent Multi-File Upload Progress Banner */}
       {uploadProgress && (
@@ -3864,90 +3996,101 @@ export default function App() {
       {/* Main Study Workspace */}
       <main className="flex-1 min-h-0 w-full flex overflow-hidden relative">
         <section className="flex-1 min-w-0 h-full min-h-0 overflow-hidden flex flex-col relative">
-          <PDFReaderPane
-            currentDocument={currentDocument}
-            currentPageNumber={currentPage.pageNumber}
-            pageJumpRequest={pageJumpRequest}
-            paragraphJumpRequest={paragraphJumpRequest}
-            onSelectPage={handleSelectPage}
-            highlights={highlights}
-            onAddHighlight={handleAddHighlight}
-            onUpdateHighlightNote={handleUpdateHighlightNote}
-            onDeleteHighlight={handleDeleteHighlight}
-            readerTheme={readerTheme}
-            activeSearchTarget={activeSearchTarget}
-            zoom={zoom}
-            onZoomChange={setZoom}
-            pdfViewMode={pdfViewMode}
-            onPdfViewModeChange={setPdfViewMode}
-            underlineMode={underlineMode}
-            onToggleUnderlineMode={handleToggleUnderlineMode}
-            isFocusDimmed={isReaderMenusDimmed}
-            onExitFocusDimmed={handleExitFocusDimmed}
-            onToggleFocusDimmed={() => setIsImmersiveMode((v) => !v)}
-            onOverlayOpenChange={setIsReaderOverlayOpen}
-            disableGlobalShortcuts={
-              isDocMenuOpen ||
-              isToolsMenuOpen ||
-              isSearchBarOpen ||
-              isOverviewOpen ||
-              isStudyDrawerOpen ||
-              Boolean(exportFallbackPayload)
-            }
-            onUpdateDocumentPage={handleUpdateDocumentPage}
-            onShowToast={showToast}
-            onRegisterBackHandler={handleRegisterBackHandler}
-          />
+          {currentDocument ? (
+            <PDFReaderPane
+              currentDocument={currentDocument}
+              currentPageNumber={currentPage.pageNumber}
+              pageJumpRequest={pageJumpRequest}
+              paragraphJumpRequest={paragraphJumpRequest}
+              onSelectPage={handleSelectPage}
+              highlights={highlights}
+              onAddHighlight={handleAddHighlight}
+              onUpdateHighlightNote={handleUpdateHighlightNote}
+              onDeleteHighlight={handleDeleteHighlight}
+              readerTheme={readerTheme}
+              activeSearchTarget={activeSearchTarget}
+              zoom={zoom}
+              onZoomChange={setZoom}
+              pdfViewMode={pdfViewMode}
+              onPdfViewModeChange={setPdfViewMode}
+              underlineMode={underlineMode}
+              onToggleUnderlineMode={handleToggleUnderlineMode}
+              isFocusDimmed={isReaderMenusDimmed}
+              onExitFocusDimmed={handleExitFocusDimmed}
+              onToggleFocusDimmed={() => setIsImmersiveMode((v) => !v)}
+              onOverlayOpenChange={setIsReaderOverlayOpen}
+              disableGlobalShortcuts={
+                isDocMenuOpen ||
+                isToolsMenuOpen ||
+                isSearchBarOpen ||
+                isOverviewOpen ||
+                isStudyDrawerOpen ||
+                Boolean(exportFallbackPayload)
+              }
+              onUpdateDocumentPage={handleUpdateDocumentPage}
+              onShowToast={showToast}
+              onRegisterBackHandler={handleRegisterBackHandler}
+            />
+          ) : (
+            <EmptyLibraryPrompt
+              readerTheme={readerTheme}
+              onUploadClick={() => fileInputRef.current?.click()}
+              onRestoreBackupClick={() => backupInputRef.current?.click()}
+              isUploading={Boolean(uploadProgress)}
+            />
+          )}
         </section>
       </main>
 
       {/* Unified 3-Tab Study Drawer (Notes, Outline, Bookmarks) */}
-      <StudyDrawer
-        isOpen={isStudyDrawerOpen}
-        disableEscapeClose={
-          Boolean(exportFallbackPayload) ||
-          isDocMenuOpen ||
-          isToolsMenuOpen ||
-          isSearchBarOpen ||
-          isOverviewOpen
-        }
-        activeTab={studyDrawerTab}
-        onTabChange={setStudyDrawerTab}
-        onClose={() => setIsStudyDrawerOpen(false)}
-        currentDocument={currentDocument}
-        currentPageNumber={currentPage.pageNumber}
-        readerTheme={readerTheme}
-        highlights={highlights}
-        bookmarks={bookmarks}
-        onJumpToPage={(pageNumber, paragraphId) => {
-          setCurrentPageNumber(pageNumber);
-          setPageJumpRequest((prev) => ({
-            pageNumber,
-            seq: (prev?.seq ?? 0) + 1,
-          }));
-          if (paragraphId) {
-            setParagraphJumpRequest((prev) => ({
+      {currentDocument && (
+        <StudyDrawer
+          isOpen={isStudyDrawerOpen}
+          disableEscapeClose={
+            Boolean(exportFallbackPayload) ||
+            isDocMenuOpen ||
+            isToolsMenuOpen ||
+            isSearchBarOpen ||
+            isOverviewOpen
+          }
+          activeTab={studyDrawerTab}
+          onTabChange={setStudyDrawerTab}
+          onClose={() => setIsStudyDrawerOpen(false)}
+          currentDocument={currentDocument}
+          currentPageNumber={currentPage.pageNumber}
+          readerTheme={readerTheme}
+          highlights={highlights}
+          bookmarks={bookmarks}
+          onJumpToPage={(pageNumber, paragraphId) => {
+            setCurrentPageNumber(pageNumber);
+            setPageJumpRequest((prev) => ({
               pageNumber,
-              paragraphId,
               seq: (prev?.seq ?? 0) + 1,
             }));
-          }
-          if (isPhoneBar) {
-            setIsStudyDrawerOpen(false);
-          }
-        }}
-        onUpdateHighlightNote={handleUpdateHighlightNote}
-        onDeleteHighlight={handleDeleteHighlight}
-        onToggleBookmarkCurrentPage={handleToggleBookmarkCurrentPage}
-        onUpdateBookmarkLabel={handleUpdateBookmarkLabel}
-        onDeleteBookmark={handleDeleteBookmark}
-        onExportNotesMarkdown={() => {
-          void handleExportNotesMarkdown();
-        }}
-        onCopyNotesMarkdown={() => {
-          void handleCopyNotesMarkdown();
-        }}
-      />
+            if (paragraphId) {
+              setParagraphJumpRequest((prev) => ({
+                pageNumber,
+                paragraphId,
+                seq: (prev?.seq ?? 0) + 1,
+              }));
+            }
+            if (isPhoneBar) {
+              setIsStudyDrawerOpen(false);
+            }
+          }}
+          onUpdateHighlightNote={handleUpdateHighlightNote}
+          onDeleteHighlight={handleDeleteHighlight}
+          onToggleBookmarkCurrentPage={handleToggleBookmarkCurrentPage}
+          onUpdateBookmarkLabel={handleUpdateBookmarkLabel}
+          onDeleteBookmark={handleDeleteBookmark}
+          onExportNotesMarkdown={() => {
+            void handleExportNotesMarkdown();
+          }}
+          onCopyNotesMarkdown={() => {
+            void handleCopyNotesMarkdown();
+          }}
+        />
+      )}
 
       {/* Android-Safe Export Fallback Sheet */}
       <ExportFallbackModal

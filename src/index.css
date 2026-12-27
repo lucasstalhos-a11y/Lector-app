@@ -591,6 +591,22 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
   transform-origin: 50% 0%;
 }
 
+@keyframes lector-boot-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale3d(0.985, 0.985, 1);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+.lector-boot-reveal {
+  animation: lector-boot-reveal 220ms var(--ease-spring) backwards;
+  backface-visibility: hidden;
+}
+
 .lector-segment-thumb {
   transition: transform 240ms var(--ease-spring), background-color 180ms ease, border-color 180ms ease;
   will-change: transform;
@@ -608,7 +624,8 @@ html[data-device="tablet"] .lector-slider::-moz-range-thumb {
   .lector-sidebar-exit,
   .lector-sidebar-exit-left,
   .lector-popover-exit,
-  .lector-mode-settle {
+  .lector-mode-settle,
+  .lector-boot-reveal {
     animation: none !important;
   }
 

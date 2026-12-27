@@ -6,15 +6,70 @@ import type {
   GlossaryTerm,
   PageBookmark,
 } from '../types/study';
-import {
-  INITIAL_DOCUMENTS,
-  INITIAL_HIGHLIGHTS,
-  INITIAL_FLASHCARDS,
-  INITIAL_GLOSSARY,
-} from '../data/demoDocuments.ts';
 
 const DB_NAME = 'studielasare_ai_offline_db';
 const DB_VERSION = 2;
+
+export const LEGACY_DEMO_DOCUMENT_IDS = [
+  'doc-physio-2026',
+  'doc-ml-2026',
+] as const;
+
+const LEGACY_DEMO_DOC_ID_SET = new Set<string>(LEGACY_DEMO_DOCUMENT_IDS);
+
+export function isLegacyDemoDocumentId(id: string | null | undefined): boolean {
+  return typeof id === 'string' && LEGACY_DEMO_DOC_ID_SET.has(id);
+}
+
+export interface StartupDocumentSelection {
+  documentId: string | null;
+  pageNumber: number;
+}
+
+/**
+ * Resolves the initial active document and page once IndexedDB finishes loading,
+ * avoiding any flash of a wrong fallback document or premature page clamping.
+ */
+export function resolveStartupDocumentSelection(
+  documents: StudyDocument[],
+  savedDocId?: string | null,
+  savedPageNumber?: number | null
+): StartupDocumentSelection {
+  if (documents.length === 0) {
+    return { documentId: null, pageNumber: 1 };
+  }
+
+  const trimmedSavedId =
+    typeof savedDocId === 'string' ? savedDocId.trim() : '';
+
+  if (trimmedSavedId) {
+    const matched = documents.find((d) => d.id === trimmedSavedId);
+    if (matched) {
+      const maxPage = Math.max(1, matched.pageCount || matched.pages.length || 1);
+      const numericPage =
+        typeof savedPageNumber === 'number' && Number.isFinite(savedPageNumber)
+          ? Math.floor(savedPageNumber)
+          : 1;
+      const clampedPage = Math.max(1, Math.min(maxPage, numericPage));
+      return { documentId: matched.id, pageNumber: clampedPage };
+    }
+  }
+
+  let mostRecent = documents[0];
+  let mostRecentTs =
+    Date.parse(mostRecent.lastOpenedAt || mostRecent.addedAt || '') || 0;
+  for (let i = 1; i < documents.length; i += 1) {
+    const candidate = documents[i];
+    const candidateTs =
+      Date.parse(candidate.lastOpenedAt || candidate.addedAt || '') || 0;
+    if (candidateTs > mostRecentTs) {
+      mostRecent = candidate;
+      mostRecentTs = candidateTs;
+    }
+  }
+
+  return { documentId: mostRecent.id, pageNumber: 1 };
+}
 
 export interface WorkspaceBundle {
   folderName: string;
@@ -65,46 +120,86 @@ export async function initializeStudyDatabase(): Promise<{
   glossary: GlossaryTerm[];
 }> {
   const db = await getDb();
-  let documents: StudyDocument[] = await db.getAll('documents');
+  let [documents, highlights, flashcards, glossary] = await Promise.all([
+    db.getAll('documents') as Promise<StudyDocument[]>,
+    db.getAll('highlights') as Promise<HighlightAnnotation[]>,
+    db.getAll('flashcards') as Promise<Flashcard[]>,
+    db.getAll('glossary') as Promise<GlossaryTerm[]>,
+  ]);
 
-  const physioDoc = documents.find((d) => d.id === 'doc-physio-2026');
-  const needsRefresh =
-    documents.length === 0 ||
-    (physioDoc !== undefined &&
-      (physioDoc.pages?.[0]?.paragraphs?.length ?? 0) < 7);
+  // Remove any previously bundled demo documents and demo records from older installs
+  // while leaving all user-uploaded documents, underlines, notes, and glossary items intact.
+  const hasLegacyDemoDocs = documents.some((d) => isLegacyDemoDocumentId(d.id));
+  const hasLegacyDemoHighlights = highlights.some(
+    (h) => h.id.startsWith('hl-demo-') || isLegacyDemoDocumentId(h.documentId)
+  );
+  const hasLegacyDemoFlashcards = flashcards.some((fc) =>
+    isLegacyDemoDocumentId(fc.documentId)
+  );
+  const hasLegacyDemoGlossary = glossary.some(
+    (g) => g.id.startsWith('gl-demo-') || isLegacyDemoDocumentId(g.documentId)
+  );
 
-  if (needsRefresh) {
+  if (
+    hasLegacyDemoDocs ||
+    hasLegacyDemoHighlights ||
+    hasLegacyDemoFlashcards ||
+    hasLegacyDemoGlossary
+  ) {
     const tx = db.transaction(
-      ['documents', 'highlights', 'flashcards', 'glossary'],
+      ['documents', 'highlights', 'flashcards', 'glossary', 'pdfFiles'],
       'readwrite'
     );
-    for (const doc of INITIAL_DOCUMENTS) {
-      await tx.objectStore('documents').put(doc);
+    if (hasLegacyDemoDocs) {
+      for (const doc of documents) {
+        if (isLegacyDemoDocumentId(doc.id)) {
+          await tx.objectStore('documents').delete(doc.id);
+          await tx.objectStore('pdfFiles').delete(doc.id);
+        }
+      }
+      documents = documents.filter((d) => !isLegacyDemoDocumentId(d.id));
     }
-    if (documents.length === 0) {
-      for (const hl of INITIAL_HIGHLIGHTS) {
-        await tx.objectStore('highlights').put(hl);
+    if (hasLegacyDemoHighlights) {
+      for (const h of highlights) {
+        if (
+          h.id.startsWith('hl-demo-') ||
+          isLegacyDemoDocumentId(h.documentId)
+        ) {
+          await tx.objectStore('highlights').delete(h.id);
+        }
       }
-      for (const gl of INITIAL_GLOSSARY) {
-        await tx.objectStore('glossary').put(gl);
+      highlights = highlights.filter(
+        (h) =>
+          !h.id.startsWith('hl-demo-') && !isLegacyDemoDocumentId(h.documentId)
+      );
+    }
+    if (hasLegacyDemoFlashcards) {
+      for (const fc of flashcards) {
+        if (isLegacyDemoDocumentId(fc.documentId)) {
+          await tx.objectStore('flashcards').delete(fc.id);
+        }
       }
+      flashcards = flashcards.filter(
+        (fc) => !isLegacyDemoDocumentId(fc.documentId)
+      );
+    }
+    if (hasLegacyDemoGlossary) {
+      for (const g of glossary) {
+        if (
+          g.id.startsWith('gl-demo-') ||
+          isLegacyDemoDocumentId(g.documentId)
+        ) {
+          await tx.objectStore('glossary').delete(g.id);
+        }
+      }
+      glossary = glossary.filter(
+        (g) =>
+          !g.id.startsWith('gl-demo-') && !isLegacyDemoDocumentId(g.documentId)
+      );
     }
     await tx.done;
-
-    documents = await db.getAll('documents');
   }
 
-  let highlights: HighlightAnnotation[] = await db.getAll('highlights');
-  if (highlights.some((h) => h.id.startsWith('hl-demo-'))) {
-    const tx = db.transaction('highlights', 'readwrite');
-    for (const h of highlights) {
-      if (h.id.startsWith('hl-demo-')) {
-        await tx.objectStore('highlights').delete(h.id);
-      }
-    }
-    await tx.done;
-    highlights = highlights.filter((h) => !h.id.startsWith('hl-demo-'));
-  }
   // Strip any legacy synthetic "Sida X — ..." / "Page X — ..." titles on stored PDF pages
   let cleanedAnyTitles = false;
   documents = documents.map((doc) => {
@@ -130,9 +225,6 @@ export async function initializeStudyDatabase(): Promise<{
     }
     await tx.done;
   }
-
-  const flashcards = await db.getAll('flashcards');
-  const glossary = await db.getAll('glossary');
 
   return { documents, highlights, flashcards, glossary };
 }
